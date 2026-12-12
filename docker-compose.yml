@@ -1,0 +1,23 @@
+services:
+  backend:
+    build: ./backend
+    ports:
+      - "127.0.0.1:8001:8001"
+    env_file: ./backend/.env
+    environment:
+      WATCHFILES_FORCE_POLLING: "true"
+    volumes:
+      - ./backend:/app
+
+  frontend:
+    image: node:24
+    working_dir: /app
+    command: sh -c "npm install && npm run dev"
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./frontend:/app
+      - frontend_modules:/app/node_modules
+
+volumes:
+  frontend_modules:
