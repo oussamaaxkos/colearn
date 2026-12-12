@@ -1,3 +1,7 @@
 fastapi[standard]
 psycopg[binary]
 python-dotenv
+pypdf
+neo4j
+fastembed
+groq

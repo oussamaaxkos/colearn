@@ -9,8 +9,10 @@ services:
     env_file: ./backend/.env
     environment:
       WATCHFILES_FORCE_POLLING: "true"
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD}
     volumes:
       - ./backend:/app
+      - models:/models
 
   frontend:
     image: node:24
@@ -22,5 +24,17 @@ services:
       - ./frontend:/app
       - frontend_modules:/app/node_modules
 
+  neo4j:
+    image: neo4j:5.26
+    ports:
+      - "127.0.0.1:7474:7474"
+      - "127.0.0.1:7687:7687"
+    environment:
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD}
+    volumes:
+      - neo4j_data:/data
+
 volumes:
   frontend_modules:
+  neo4j_data:
+  models:

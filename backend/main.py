@@ -2,6 +2,10 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from db import connect, init_db
+from fastapi import FastAPI, HTTPException, UploadFile
+from rag import read_pdf_chunks, index_chunks
+from rag import read_pdf_chunks, index_chunks, search_chunks
+from agent import give_hint
 
 
 init_db()
@@ -15,6 +19,9 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+class QuestionIn(BaseModel):  # put this after CourseIn
+    question: str
 
 class CourseIn(BaseModel):
     title: str
@@ -35,6 +42,24 @@ def create_course(course: CourseIn):
 def list_courses():
     with connect() as conn:
         return conn.execute("SELECT id, title FROM courses").fetchall()
+
+@app.post("/courses/{course_id}/pdf")
+def upload_pdf(course_id: int, file: UploadFile):
+    with connect() as conn:
+        if not conn.execute("SELECT 1 FROM courses WHERE id = %s", (course_id,)).fetchone():
+            raise HTTPException(404, "Course not found")
+    chunks = read_pdf_chunks(file.file)
+    if not chunks:
+        raise HTTPException(400, "No text found in this PDF")
+    index_chunks(course_id, chunks)
+    return {"chunks": len(chunks)}
+
+@app.post("/courses/{course_id}/ask")
+def ask(course_id: int, data: QuestionIn):
+    chunks = search_chunks(course_id, data.question)
+    if not chunks:
+        raise HTTPException(404, "No PDF indexed for this course")
+    return {"answer": give_hint(data.question, chunks)}
 
 
 
