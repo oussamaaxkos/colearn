@@ -10,6 +10,6 @@ def init_db():
         conn.execute("""
             CREATE TABLE IF NOT EXISTS courses (
                 id SERIAL PRIMARY KEY,
-                title TEXT NOT NULL,
+                title TEXT NOT NULL
             )
-    """)
+        """)

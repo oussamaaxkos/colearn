@@ -1,6 +1,9 @@
 services:
   backend:
     build: ./backend
+    dns:
+      - 8.8.8.8
+      - 1.1.1.1
     ports:
       - "127.0.0.1:8001:8001"
     env_file: ./backend/.env
