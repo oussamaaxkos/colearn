@@ -580,7 +580,7 @@ def test_index_chunks_rejects_incomplete_embeddings_before_replacing(monkeypatch
     with pytest.raises(RuntimeError, match="unexpected number"):
         rag.index_chunks(7, ["chunk"])
 
-[readme]: Replaced the old roadmap bullets with a validated task checklist. Checked items are features already implemented; unchecked items remain proposed work.
+[README.md]: Renamed the old readme file to standard Markdown naming and removed the project overview, features, setup, and limitations sections. The file now contains only the task checklist; checked items are implemented and unchecked items remain proposed work.
 Checklist added:
 ### Completed
 - [x] Implement teacher-controlled, shared-control, and AI-delegation levels.
