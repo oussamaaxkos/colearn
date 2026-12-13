@@ -1,13 +1,17 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Course, createCourse, getCourses, getMessages, Message, uploadPdf } from "@/lib/api";
+import {
+  approveMessage, Course, createCourse, getCourses, getMessages, getNotifications,
+  Message, replyToMessage, setReviewMode, uploadPdf,
+} from "@/lib/api";
 
 export default function TeacherPage() {
   const [courses, setCourses] = useState<Course[]>([]);
   const [selected, setSelected] = useState<Course>();
   const [messages, setMessages] = useState<Message[]>([]);
   const [status, setStatus] = useState("");
+  const [pending, setPending] = useState<Record<number, number>>({});
 
   const showError = (e: Error) => setStatus(e.message);
 
@@ -15,34 +19,64 @@ export default function TeacherPage() {
     getCourses().then(setCourses).catch(showError);
   }, []);
 
-  async function addCourse(formData: FormData) {
-    const title = String(formData.get("title")).trim();
-    if (!title) return;
+  // refresh the counters and the open course every 5 seconds
+  useEffect(() => {
+    const refresh = () => {
+      getNotifications()
+        .then((list) => setPending(Object.fromEntries(list.map((n) => [n.course_id, n.pending]))))
+        .catch(showError);
+      if (selected) getMessages(selected.id).then(setMessages).catch(showError);
+    };
+    refresh();
+    const timer = setInterval(refresh, 5000);
+    return () => clearInterval(timer);
+  }, [selected?.id]);
+
+  // runs an action and shows its error if it fails
+  async function run(action: () => Promise<unknown>) {
+    setStatus("");
     try {
-      const course = await createCourse(title);
-      setCourses((current) => [...current, course]);
+      await action();
     } catch (e) {
       showError(e as Error);
     }
   }
 
-  async function open(course: Course) {
+  const reload = async (id: number) => setMessages(await getMessages(id));
+
+  const addCourse = (form: FormData) => run(async () => {
+    const course = await createCourse(String(form.get("title")));
+    setCourses((current) => [...current, course]);
+  });
+
+  const open = (course: Course) => run(async () => {
     setSelected(course);
     setMessages([]);
-    setStatus("");
-    await getMessages(course.id).then(setMessages).catch(showError);
-  }
+    await reload(course.id);
+  });
 
-  async function upload(formData: FormData) {
-    if (!selected) return;
+  const upload = (form: FormData) => run(async () => {
     setStatus("Indexing the PDF...");
-    try {
-      const res = await uploadPdf(selected.id, formData.get("file") as File);
-      setStatus(`Done: ${res.chunks} chunks`);
-    } catch (e) {
-      showError(e as Error);
-    }
-  }
+    const res = await uploadPdf(selected!.id, form.get("file") as File);
+    setStatus(`Done: ${res.chunks} chunks`);
+  });
+
+  const toggleReview = (review_mode: boolean) => run(async () => {
+    await setReviewMode(selected!.id, review_mode);
+    const updated = { ...selected!, review_mode };
+    setSelected(updated);
+    setCourses((current) => current.map((c) => (c.id === updated.id ? updated : c)));
+  });
+
+  const approve = (id: number) => run(async () => {
+    await approveMessage(id);
+    await reload(selected!.id);
+  });
+
+  const sendReply = (id: number, form: FormData) => run(async () => {
+    await replyToMessage(id, String(form.get("reply")));
+    await reload(selected!.id);
+  });
 
   return (
     <main className="mx-auto max-w-xl p-8">
@@ -58,6 +92,9 @@ export default function TeacherPage() {
           <button key={c.id} onClick={() => open(c)}
             className={`rounded border px-3 py-1 ${selected?.id === c.id ? "bg-blue-600 text-white" : ""}`}>
             {c.title}
+            {pending[c.id] > 0 && (
+              <span className="ml-2 rounded-full bg-red-600 px-2 text-sm text-white">{pending[c.id]}</span>
+            )}
           </button>
         ))}
       </div>
@@ -66,18 +103,37 @@ export default function TeacherPage() {
 
       {selected && (
         <>
-          <form action={upload} className="mb-6 flex gap-2">
+          <form action={upload} className="mb-4 flex gap-2">
             <input type="file" name="file" accept=".pdf" required className="flex-1 rounded border p-2" />
             <button className="rounded border px-4">Upload PDF</button>
           </form>
+
+          <label className="mb-6 flex items-center gap-2">
+            <input type="checkbox" checked={selected.review_mode}
+              onChange={(e) => toggleReview(e.target.checked)} />
+            Review hints before students see them
+          </label>
 
           <h2 className="mb-2 font-bold">Student questions</h2>
           {messages.length === 0 && <p>No questions to show.</p>}
           {messages.map((m) => (
             <div key={m.id} className={`mb-3 rounded border p-3 ${m.needs_help ? "border-red-500" : ""}`}>
               {m.needs_help && <p className="text-sm font-bold text-red-500">Needs help</p>}
+              <p className="text-sm opacity-70">{m.email ?? "Unknown student"}</p>
               <p className="font-semibold">{m.question}</p>
               <p className="mt-2 whitespace-pre-wrap">{m.answer}</p>
+              {m.approved === false && (
+                <button onClick={() => approve(m.id)}
+                  className="mt-2 rounded bg-green-600 px-3 py-1 text-white">
+                  Approve hint
+                </button>
+              )}
+              {m.teacher_reply && <p className="mt-2">Your reply: {m.teacher_reply}</p>}
+              <form action={(f) => sendReply(m.id, f)} className="mt-2 flex gap-2">
+                <input name="reply" placeholder="Reply to the student" required
+                  className="flex-1 rounded border p-2" />
+                <button className="rounded border px-3">Send</button>
+              </form>
             </div>
           ))}
         </>

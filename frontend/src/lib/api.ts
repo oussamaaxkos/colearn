@@ -1,11 +1,20 @@
 const API = "http://localhost:8001";
 
-export type Course = { id: number; title: string };
+export type Course = { id: number; title: string; review_mode: boolean };
 export type Answer = { id: number; answer: string };
 export type Message = {
   id: number; question: string; answer: string; needs_help: boolean;
-  teacher_reply: string | null; email?: string | null;
+  teacher_reply: string | null; email?: string | null; approved?: boolean;
 };
+
+export const setReviewMode = (courseId: number, review_mode: boolean) =>
+  request(`/courses/${courseId}/mode`, post({ review_mode }));
+export const approveMessage = (messageId: number) =>
+  request(`/messages/${messageId}/approve`, { method: "POST" });
+
+export const getNotifications = () =>
+  request<{ course_id: number; pending: number }[]>("/notifications");
+
 
 // every request goes through here, with the login token
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {

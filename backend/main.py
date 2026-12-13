@@ -7,6 +7,8 @@ from auth import router as auth_router, current_user, teacher_only
 from db import connect, init_db
 from rag import read_pdf_chunks, index_chunks, search_chunks
 
+WAITING = "Your teacher is checking this hint."
+
 init_db()
 app = FastAPI()
 app.include_router(auth_router)
@@ -27,22 +29,27 @@ class QuestionIn(BaseModel):
 class ReplyIn(BaseModel):
     reply: str
 
+class ModeIn(BaseModel):
+    review_mode: bool
+
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
+# ---------- courses ----------
 
 @app.post("/courses", dependencies=[Depends(teacher_only)])
 def create_course(course: CourseIn):
     with connect() as conn:
         return conn.execute(
-            "INSERT INTO courses (title) VALUES (%s) RETURNING id, title",
+            "INSERT INTO courses (title) VALUES (%s) RETURNING id, title, review_mode",
             (course.title,),
         ).fetchone()
 
 @app.get("/courses", dependencies=[Depends(current_user)])
 def list_courses():
     with connect() as conn:
-        return conn.execute("SELECT id, title FROM courses ORDER BY id").fetchall()
+        return conn.execute("SELECT id, title, review_mode FROM courses ORDER BY id").fetchall()
 
 @app.post("/courses/{course_id}/pdf", dependencies=[Depends(teacher_only)])
 def upload_pdf(course_id: int, file: UploadFile):
@@ -55,20 +62,41 @@ def upload_pdf(course_id: int, file: UploadFile):
     index_chunks(course_id, chunks)
     return {"chunks": len(chunks)}
 
-@app.post("/courses/{course_id}/ask")  # changed
+@app.post("/courses/{course_id}/mode", dependencies=[Depends(teacher_only)])
+def set_mode(course_id: int, data: ModeIn):
+    with connect() as conn:
+        conn.execute("UPDATE courses SET review_mode = %s WHERE id = %s", (data.review_mode, course_id))
+    return {"review_mode": data.review_mode}
+
+# ---------- student ----------
+
+@app.post("/courses/{course_id}/ask")
 def ask(course_id: int, data: QuestionIn, user=Depends(current_user)):
     chunks = search_chunks(course_id, data.question)
     if not chunks:
         raise HTTPException(404, "No PDF indexed for this course")
     answer = give_hint(data.question, chunks)
     with connect() as conn:
-        return conn.execute(
-            "INSERT INTO messages (course_id, user_id, question, answer) "
-            "VALUES (%s, %s, %s, %s) RETURNING id, answer",
-            (course_id, int(user["sub"]), data.question, answer),
+        course = conn.execute("SELECT review_mode FROM courses WHERE id = %s", (course_id,)).fetchone()
+        approved = not course["review_mode"]
+        row = conn.execute(
+            "INSERT INTO messages (course_id, user_id, question, answer, approved) "
+            "VALUES (%s, %s, %s, %s, %s) RETURNING id",
+            (course_id, int(user["sub"]), data.question, answer, approved),
         ).fetchone()
+    return {"id": row["id"], "answer": answer if approved else WAITING}
 
-@app.post("/messages/{message_id}/help")  # changed
+@app.get("/courses/{course_id}/my-messages")
+def my_messages(course_id: int, user=Depends(current_user)):
+    with connect() as conn:
+        return conn.execute(
+            "SELECT id, question, CASE WHEN approved THEN answer ELSE %s END AS answer, "
+            "needs_help, teacher_reply FROM messages "
+            "WHERE course_id = %s AND user_id = %s ORDER BY created_at",
+            (WAITING, course_id, int(user["sub"])),
+        ).fetchall()
+
+@app.post("/messages/{message_id}/help")
 def ask_teacher(message_id: int, user=Depends(current_user)):
     with connect() as conn:
         row = conn.execute(
@@ -80,7 +108,9 @@ def ask_teacher(message_id: int, user=Depends(current_user)):
         raise HTTPException(404, "Message not found")
     return row
 
-@app.get("/courses/{course_id}/messages", dependencies=[Depends(teacher_only)])  # changed
+# ---------- teacher ----------
+
+@app.get("/courses/{course_id}/messages", dependencies=[Depends(teacher_only)])
 def list_messages(course_id: int):
     with connect() as conn:
         return conn.execute(
@@ -88,7 +118,6 @@ def list_messages(course_id: int):
             "WHERE m.course_id = %s ORDER BY m.needs_help DESC, m.created_at DESC",
             (course_id,),
         ).fetchall()
-
 
 @app.post("/messages/{message_id}/reply", dependencies=[Depends(teacher_only)])
 def reply(message_id: int, data: ReplyIn):
@@ -102,11 +131,16 @@ def reply(message_id: int, data: ReplyIn):
         raise HTTPException(404, "Message not found")
     return row
 
-@app.get("/courses/{course_id}/my-messages")
-def my_messages(course_id: int, user=Depends(current_user)):
+@app.post("/messages/{message_id}/approve", dependencies=[Depends(teacher_only)])
+def approve(message_id: int):
+    with connect() as conn:
+        conn.execute("UPDATE messages SET approved = TRUE WHERE id = %s", (message_id,))
+    return {"approved": True}
+
+@app.get("/notifications", dependencies=[Depends(teacher_only)])
+def notifications():
     with connect() as conn:
         return conn.execute(
-            "SELECT id, question, answer, needs_help, teacher_reply FROM messages "
-            "WHERE course_id = %s AND user_id = %s ORDER BY created_at",
-            (course_id, int(user["sub"])),
+            "SELECT course_id, COUNT(*) AS pending FROM messages "
+            "WHERE needs_help OR NOT approved GROUP BY course_id"
         ).fetchall()

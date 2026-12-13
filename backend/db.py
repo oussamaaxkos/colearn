@@ -36,5 +36,7 @@ def init_db():
 
         conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS user_id INTEGER REFERENCES users(id)");
         conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS teacher_reply TEXT");
+        conn.execute("ALTER TABLE courses ADD COLUMN IF NOT EXISTS review_mode BOOLEAN NOT NULL DEFAULT FALSE")
+        conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS approved BOOLEAN NOT NULL DEFAULT TRUE")
 
     
