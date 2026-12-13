@@ -205,7 +205,7 @@ def status_of(s):
 def list_students():
     with connect() as conn:
         rows = conn.execute("""
-            SELECT u.email,
+            SELECT u.id, u.email,
                    COUNT(DISTINCT m.id) AS questions,
                    COUNT(DISTINCT m.id) FILTER (WHERE m.needs_help) AS open_help,
                    COUNT(DISTINCT e.id) AS help_requests,
@@ -218,5 +218,27 @@ def list_students():
             ORDER BY open_help DESC, last_activity DESC NULLS LAST
         """).fetchall()
     return [{**r, "status": status_of(r)} for r in rows]
+
+@app.get("/students/{student_id}", dependencies=[Depends(teacher_only)])
+def student_detail(student_id: int):
+    with connect() as conn:
+        student = conn.execute(
+            "SELECT email FROM users WHERE id = %s AND role = 'student'", (student_id,)
+        ).fetchone()
+        if not student:
+            raise HTTPException(404, "Student not found")
+        messages = conn.execute(
+            "SELECT m.id, c.title AS course, m.question, m.answer, m.ai_answer, m.teacher_reply "
+            "FROM messages m JOIN courses c ON c.id = m.course_id "
+            "WHERE m.user_id = %s ORDER BY m.created_at DESC", (student_id,)
+        ).fetchall()
+        events = conn.execute(
+            "SELECT e.kind, e.message_id, e.created_at FROM events e "
+            "JOIN messages m ON m.id = e.message_id "
+            "WHERE m.user_id = %s ORDER BY e.id", (student_id,)
+        ).fetchall()
+    for m in messages:
+        m["events"] = [e for e in events if e["message_id"] == m["id"]]
+    return {"email": student["email"], "messages": messages}
 
 

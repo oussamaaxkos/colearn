@@ -19,10 +19,20 @@ export const sendHint = (messageId: number, answer: string) =>
   request(`/messages/${messageId}/hint`, post({ answer }));
 
 export type Student = {
-    email: string; questions: number; help_requests: number; status: string;
+    id: number; email: string; questions: number; help_requests: number; status: string;
 };
 
 export const getStudents = () => request<Student[]>("/students");
+
+export type StudentDetail = {
+  email: string;
+  messages: {
+    id: number; course: string; question: string; answer: string;
+    ai_answer: string | null; teacher_reply: string | null;
+    events: { kind: string; created_at: string }[];
+  }[];
+};
+export const getStudent = (id: string) => request<StudentDetail>(`/students/${id}`);
 
 
 

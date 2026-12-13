@@ -28,7 +28,9 @@ export default function DashboardPage() {
         <tbody>
           {students.map((s) => (
             <tr key={s.email} className="border-b">
-              <td className="p-2">{s.email}</td>
+              <td className="p-2">
+                <a href={`/teacher/students/${s.id}`} className="underline">{s.email}</a>
+              </td>
               <td className={s.status === "Needs help" ? "font-bold text-red-500" : ""}>{s.status}</td>
               <td>{s.questions}</td>
               <td>{s.help_requests}</td>
