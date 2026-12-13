@@ -16,13 +16,13 @@ def init_db():
 
         conn.execute(""" 
             CREATE TABLE IF NOT EXISTS messages (
-                id SERIAL PRIMAPRY KEY,
+                id SERIAL PRIMARY KEY,
                 course_id INTEGER NOT NULL REFERENCES courses(id),
                 question TEXT NOT NULL,
                 answer TEXT NOT NULL,
                 needs_help BOOLEAN NOT NULL DEFAULT FALSE,
                 created_at TIMESTAMP NOT NULL DEFAULT now()
             )
-        """)
+        """);
 
     
