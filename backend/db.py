@@ -12,7 +12,7 @@ def init_db():
                 id SERIAL PRIMARY KEY,
                 title TEXT NOT NULL
             )
-        """)
+        """);
 
         conn.execute(""" 
             CREATE TABLE IF NOT EXISTS messages (
@@ -32,6 +32,8 @@ def init_db():
                 password_hash TEXT NOT NULL,
                 role TEXT NOT NULL DEFAULT 'student'
             )
-        """)
+        """);
+
+        conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS user_id INTEGER REFERENCES users(id)");
 
     

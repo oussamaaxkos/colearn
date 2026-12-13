@@ -26,7 +26,7 @@ class QuestionIn(BaseModel):
 
 @app.get("/health")
 def health():
-    return {"status":"ok"}
+    return {"status": "ok"}
 
 @app.post("/courses", dependencies=[Depends(teacher_only)])
 def create_course(course: CourseIn):
@@ -39,7 +39,7 @@ def create_course(course: CourseIn):
 @app.get("/courses", dependencies=[Depends(current_user)])
 def list_courses():
     with connect() as conn:
-        return conn.execute("SELECT id, title FROM courses").fetchall()
+        return conn.execute("SELECT id, title FROM courses ORDER BY id").fetchall()
 
 @app.post("/courses/{course_id}/pdf", dependencies=[Depends(teacher_only)])
 def upload_pdf(course_id: int, file: UploadFile):
@@ -52,34 +52,36 @@ def upload_pdf(course_id: int, file: UploadFile):
     index_chunks(course_id, chunks)
     return {"chunks": len(chunks)}
 
-@app.post("/courses/{course_id}/ask", dependencies=[Depends(current_user)])
-def ask(course_id: int, data: QuestionIn):
+@app.post("/courses/{course_id}/ask")  # changed
+def ask(course_id: int, data: QuestionIn, user=Depends(current_user)):
     chunks = search_chunks(course_id, data.question)
     if not chunks:
         raise HTTPException(404, "No PDF indexed for this course")
     answer = give_hint(data.question, chunks)
     with connect() as conn:
         return conn.execute(
-            "INSERT INTO messages (course_id, question, answer) VALUES (%s, %s, %s) RETURNING id, answer",
-            (course_id, data.question, answer),
+            "INSERT INTO messages (course_id, user_id, question, answer) "
+            "VALUES (%s, %s, %s, %s) RETURNING id, answer",
+            (course_id, int(user["sub"]), data.question, answer),
         ).fetchone()
 
-@app.post("/messages/{message_id}/help", dependencies=[Depends(current_user)])
-def ask_teacher(message_id: int):
+@app.post("/messages/{message_id}/help")  # changed
+def ask_teacher(message_id: int, user=Depends(current_user)):
     with connect() as conn:
         row = conn.execute(
-            "UPDATE messages SET needs_help = TRUE WHERE id = %s RETURNING id, needs_help",
-            (message_id,),
+            "UPDATE messages SET needs_help = TRUE WHERE id = %s AND user_id = %s "
+            "RETURNING id, needs_help",
+            (message_id, int(user["sub"])),
         ).fetchone()
     if not row:
         raise HTTPException(404, "Message not found")
     return row
 
-
-@app.get("/courses/{course_id}/messages", dependencies=[Depends(teacher_only)])
+@app.get("/courses/{course_id}/messages", dependencies=[Depends(teacher_only)])  # changed
 def list_messages(course_id: int):
     with connect() as conn:
         return conn.execute(
-            "SELECT * FROM messages WHERE course_id = %s ORDER BY needs_help DESC, created_at DESC",
+            "SELECT m.*, u.email FROM messages m LEFT JOIN users u ON u.id = m.user_id "
+            "WHERE m.course_id = %s ORDER BY m.needs_help DESC, m.created_at DESC",
             (course_id,),
         ).fetchall()
