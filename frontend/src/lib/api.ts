@@ -15,6 +15,8 @@ export const approveMessage = (messageId: number) =>
 export const getNotifications = () =>
   request<{ course_id: number; pending: number }[]>("/notifications");
 
+export const sendHint = (messageId: number, answer: string) =>
+  request(`/messages/${messageId}/hint`, post({ answer }));
 
 // every request goes through here, with the login token
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {

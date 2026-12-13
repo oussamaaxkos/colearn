@@ -20,7 +20,11 @@ export default function StudentPage() {
   }, []);
 
   useEffect(() => {
-    if (courseId) getMyMessages(courseId).then(setItems).catch(showError);
+    if (!courseId) return;
+    const refresh = () => getMyMessages(courseId).then(setItems).catch(showError);
+    refresh();
+    const timer = setInterval(refresh, 5000);
+    return () => clearInterval(timer);
   }, [courseId]);
 
   async function send(formData: FormData) {

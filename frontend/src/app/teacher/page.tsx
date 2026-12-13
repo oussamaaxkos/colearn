@@ -2,8 +2,8 @@
 
 import { useEffect, useState } from "react";
 import {
-  approveMessage, Course, createCourse, getCourses, getMessages, getNotifications,
-  Message, replyToMessage, setReviewMode, uploadPdf,
+  Course, createCourse, getCourses, getMessages, getNotifications,
+  Message, replyToMessage, sendHint, setReviewMode, uploadPdf,
 } from "@/lib/api";
 
 export default function TeacherPage() {
@@ -68,8 +68,8 @@ export default function TeacherPage() {
     setCourses((current) => current.map((c) => (c.id === updated.id ? updated : c)));
   });
 
-  const approve = (id: number) => run(async () => {
-    await approveMessage(id);
+  const submitHint = (id: number, form: FormData) => run(async () => {
+    await sendHint(id, String(form.get("answer")));
     await reload(selected!.id);
   });
 
@@ -111,7 +111,7 @@ export default function TeacherPage() {
           <label className="mb-6 flex items-center gap-2">
             <input type="checkbox" checked={selected.review_mode}
               onChange={(e) => toggleReview(e.target.checked)} />
-            Review hints before students see them
+            Always approve hints before students see them
           </label>
 
           <h2 className="mb-2 font-bold">Student questions</h2>
@@ -121,12 +121,16 @@ export default function TeacherPage() {
               {m.needs_help && <p className="text-sm font-bold text-red-500">Needs help</p>}
               <p className="text-sm opacity-70">{m.email ?? "Unknown student"}</p>
               <p className="font-semibold">{m.question}</p>
-              <p className="mt-2 whitespace-pre-wrap">{m.answer}</p>
-              {m.approved === false && (
-                <button onClick={() => approve(m.id)}
-                  className="mt-2 rounded bg-green-600 px-3 py-1 text-white">
-                  Approve hint
-                </button>
+              {m.needs_help || m.approved === false ? (
+                <form action={(f) => submitHint(m.id, f)} className="mt-2 flex flex-col gap-2">
+                  <textarea name="answer" defaultValue={m.answer} required rows={4}
+                    className="rounded border p-2" />
+                  <button className="self-start rounded bg-green-600 px-3 py-1 text-white">
+                    {m.approved === false ? "Approve and send" : "Send hint"}
+                  </button>
+                </form>
+              ) : (
+                <p className="mt-2 whitespace-pre-wrap">{m.answer}</p>
               )}
               {m.teacher_reply && <p className="mt-2">Your reply: {m.teacher_reply}</p>}
               <form action={(f) => sendReply(m.id, f)} className="mt-2 flex gap-2">

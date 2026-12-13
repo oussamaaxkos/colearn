@@ -6,6 +6,7 @@ from agent import give_hint
 from auth import router as auth_router, current_user, teacher_only
 from db import connect, init_db
 from rag import read_pdf_chunks, index_chunks, search_chunks
+from db import connect, init_db, log_event
 
 WAITING = "Your teacher is checking this hint."
 
@@ -31,6 +32,9 @@ class ReplyIn(BaseModel):
 
 class ModeIn(BaseModel):
     review_mode: bool
+
+class HintIn(BaseModel):
+    answer: str
 
 @app.get("/health")
 def health():
@@ -84,6 +88,9 @@ def ask(course_id: int, data: QuestionIn, user=Depends(current_user)):
             "VALUES (%s, %s, %s, %s, %s) RETURNING id",
             (course_id, int(user["sub"]), data.question, answer, approved),
         ).fetchone()
+        log_event(conn, "question", row["id"], user)
+        if approved:
+            log_event(conn, "hint_shown", row["id"], user)
     return {"id": row["id"], "answer": answer if approved else WAITING}
 
 @app.get("/courses/{course_id}/my-messages")
@@ -104,6 +111,8 @@ def ask_teacher(message_id: int, user=Depends(current_user)):
             "RETURNING id, needs_help",
             (message_id, int(user["sub"])),
         ).fetchone()
+        if row:
+            log_event(conn, "help_request", message_id, user)
     if not row:
         raise HTTPException(404, "Message not found")
     return row
@@ -119,22 +128,29 @@ def list_messages(course_id: int):
             (course_id,),
         ).fetchall()
 
-@app.post("/messages/{message_id}/reply", dependencies=[Depends(teacher_only)])
-def reply(message_id: int, data: ReplyIn):
+@app.post("/messages/{message_id}/reply")
+def reply(message_id: int, data: ReplyIn, user=Depends(teacher_only)):
     with connect() as conn:
         row = conn.execute(
             "UPDATE messages SET teacher_reply = %s, needs_help = FALSE "
             "WHERE id = %s RETURNING id, teacher_reply",
             (data.reply, message_id),
         ).fetchone()
+        if row:
+            log_event(conn, "reply", message_id, user)
     if not row:
         raise HTTPException(404, "Message not found")
     return row
 
-@app.post("/messages/{message_id}/approve", dependencies=[Depends(teacher_only)])
-def approve(message_id: int):
+@app.post("/messages/{message_id}/approve")
+def approve(message_id: int, user=Depends(teacher_only)):
     with connect() as conn:
-        conn.execute("UPDATE messages SET approved = TRUE WHERE id = %s", (message_id,))
+        row = conn.execute(
+            "UPDATE messages SET approved = TRUE WHERE id = %s AND NOT approved RETURNING id",
+            (message_id,),
+        ).fetchone()
+        if row:
+            log_event(conn, "approval", message_id, user)
     return {"approved": True}
 
 @app.get("/notifications", dependencies=[Depends(teacher_only)])
@@ -144,3 +160,29 @@ def notifications():
             "SELECT course_id, COUNT(*) AS pending FROM messages "
             "WHERE needs_help OR NOT approved GROUP BY course_id"
         ).fetchall()
+
+@app.get("/courses/{course_id}/events", dependencies=[Depends(teacher_only)])
+def list_events(course_id: int):
+    with connect() as conn:
+        return conn.execute(
+            "SELECT e.kind, e.message_id, u.email, e.created_at FROM events e "
+            "JOIN messages m ON m.id = e.message_id "
+            "JOIN users u ON u.id = e.actor_id "
+            "WHERE m.course_id = %s ORDER BY e.id",
+            (course_id,),
+        ).fetchall()
+
+@app.post("/messages/{message_id}/hint")
+def send_hint(message_id: int, data: HintIn, user=Depends(teacher_only)):
+    with connect() as conn:
+        row = conn.execute(
+            "UPDATE messages SET "
+            "ai_answer = CASE WHEN answer <> %s THEN COALESCE(ai_answer, answer) ELSE ai_answer END, "
+            "answer = %s, approved = TRUE, needs_help = FALSE "
+            "WHERE id = %s RETURNING id",
+            (data.answer, data.answer, message_id),
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "Message not found")
+        log_event(conn, "teacher_hint", message_id, user)
+    return row
