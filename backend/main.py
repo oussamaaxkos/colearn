@@ -59,8 +59,32 @@ def ask(course_id: int, data: QuestionIn):
     chunks = search_chunks(course_id, data.question)
     if not chunks:
         raise HTTPException(404, "No PDF indexed for this course")
-    return {"answer": give_hint(data.question, chunks)}
+    answer = give_hint(data.question, chunks)
+    with connect() as conn:
+        return conn.execute(
+            "INSERT INTO messages (course_id, question, answer) VALUES (%s, %s, %s) RETURNING id, answer",
+            (course_id, data.question, answer),
+        ).fetchone()
 
+@app.post("/messages/{message_id}/help")
+def ask_teacher(message_id: int):
+    with connect() as conn:
+        row = conn.execute(
+            "UPDATE messages SET needs_help = TRUE WHERE id = %s RETURNING id, needs_help",
+            (message_id,),
+        ).fetchone()
+    if not row:
+        raise HTTPException(404, "Message not found")
+    return row
+
+
+@app.get("/courses/{course_id}/messages")
+def list_messages(course_id: int):
+    with connect() as conn:
+        return conn.execute(
+            "SELECT * FROM messages WHERE course_id = %s ORDER BY needs_help DESC, created_at DESC",
+            (course_id,),
+        ).fetchall()
 
 
 if __name__ == "__main__":
