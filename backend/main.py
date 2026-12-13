@@ -24,6 +24,9 @@ class CourseIn(BaseModel):
 class QuestionIn(BaseModel):
     question: str
 
+class ReplyIn(BaseModel):
+    reply: str
+
 @app.get("/health")
 def health():
     return {"status": "ok"}
@@ -84,4 +87,26 @@ def list_messages(course_id: int):
             "SELECT m.*, u.email FROM messages m LEFT JOIN users u ON u.id = m.user_id "
             "WHERE m.course_id = %s ORDER BY m.needs_help DESC, m.created_at DESC",
             (course_id,),
+        ).fetchall()
+
+
+@app.post("/messages/{message_id}/reply", dependencies=[Depends(teacher_only)])
+def reply(message_id: int, data: ReplyIn):
+    with connect() as conn:
+        row = conn.execute(
+            "UPDATE messages SET teacher_reply = %s, needs_help = FALSE "
+            "WHERE id = %s RETURNING id, teacher_reply",
+            (data.reply, message_id),
+        ).fetchone()
+    if not row:
+        raise HTTPException(404, "Message not found")
+    return row
+
+@app.get("/courses/{course_id}/my-messages")
+def my_messages(course_id: int, user=Depends(current_user)):
+    with connect() as conn:
+        return conn.execute(
+            "SELECT id, question, answer, needs_help, teacher_reply FROM messages "
+            "WHERE course_id = %s AND user_id = %s ORDER BY created_at",
+            (course_id, int(user["sub"])),
         ).fetchall()

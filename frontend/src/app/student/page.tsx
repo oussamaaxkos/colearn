@@ -1,39 +1,47 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Answer, askQuestion, askTeacher, Course, getCourses } from "@/lib/api";
-
-type Item = Answer & { question: string; helped?: boolean };
+import { askQuestion, askTeacher, Course, getCourses, getMyMessages, Message } from "@/lib/api";
 
 export default function StudentPage() {
   const [courses, setCourses] = useState<Course[]>([]);
-  const [items, setItems] = useState<Item[]>([]);
+  const [courseId, setCourseId] = useState(0);
+  const [items, setItems] = useState<Message[]>([]);
   const [status, setStatus] = useState("");
 
+  const showError = (e: Error) => setStatus(e.message);
+  const reload = () => getMyMessages(courseId).then(setItems);
+
   useEffect(() => {
-    getCourses().then(setCourses).catch((e) => setStatus(e.message));
+    getCourses().then((list) => {
+      setCourses(list);
+      if (list[0]) setCourseId(list[0].id);
+    }).catch(showError);
   }, []);
 
+  useEffect(() => {
+    if (courseId) getMyMessages(courseId).then(setItems).catch(showError);
+  }, [courseId]);
+
   async function send(formData: FormData) {
-    const courseId = Number(formData.get("course"));
     const question = String(formData.get("question")).trim();
     if (!courseId || !question) return;
     setStatus("Thinking...");
     try {
-      const res = await askQuestion(courseId, question);
-      setItems((current) => [...current, { ...res, question }]);
+      await askQuestion(courseId, question);
+      await reload();
       setStatus("");
     } catch (e) {
-      setStatus((e as Error).message);
+      showError(e as Error);
     }
   }
 
   async function help(id: number) {
     try {
       await askTeacher(id);
-      setItems((current) => current.map((i) => (i.id === id ? { ...i, helped: true } : i)));
+      await reload();
     } catch (e) {
-      setStatus((e as Error).message);
+      showError(e as Error);
     }
   }
 
@@ -42,28 +50,30 @@ export default function StudentPage() {
       <h1 className="text-2xl font-bold">Ask your tutor</h1>
       <p className="mb-4 text-sm opacity-70">Your teacher can read your questions.</p>
 
+      <select value={courseId} onChange={(e) => setCourseId(Number(e.target.value))}
+        className="mb-4 w-full rounded border p-2">
+        {courses.map((c) => <option key={c.id} value={c.id}>{c.title}</option>)}
+      </select>
+
       {items.map((i) => (
         <div key={i.id} className="mb-4 rounded border p-3">
           <p className="font-semibold">{i.question}</p>
           <p className="my-2 whitespace-pre-wrap">{i.answer}</p>
-          <button onClick={() => help(i.id)} disabled={i.helped}
+          {i.teacher_reply && (
+            <p className="mb-2 rounded border border-green-500 p-2">Teacher: {i.teacher_reply}</p>
+          )}
+          <button onClick={() => help(i.id)} disabled={i.needs_help}
             className="rounded border px-3 py-1 text-sm">
-            {i.helped ? "Teacher notified" : "I need my teacher"}
+            {i.needs_help ? "Teacher notified" : "I need my teacher"}
           </button>
         </div>
       ))}
 
       <p className="mb-2">{status}</p>
       <form action={send} className="flex flex-col gap-2">
-        <select name="course" className="rounded border p-2">
-          {courses.map((c) => (
-            <option key={c.id} value={c.id}>{c.title}</option>
-          ))}
-        </select>
-        <textarea name="question" placeholder="Your question" required
-          className="rounded border p-2" />
+        <textarea name="question" placeholder="Your question" required className="rounded border p-2" />
         <button className="rounded bg-blue-600 p-2 text-white">Ask</button>
       </form>
     </main>
   );
-}   
+}

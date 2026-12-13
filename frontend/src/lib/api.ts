@@ -1,49 +1,50 @@
 const API = "http://localhost:8001";
+
 export type Course = { id: number; title: string };
-export type Answer = {id: number; answer: string};
-export type Message = { id: number; question: string; answer: string; needs_help:boolean};
+export type Answer = { id: number; answer: string };
+export type Message = {
+  id: number; question: string; answer: string; needs_help: boolean;
+  teacher_reply: string | null; email?: string | null;
+};
 
-export async function getCourses(): Promise<Course[]> {
-    const res = await fetch(`${API}/courses`);
-    if (!res.ok) throw new Error("Could not load courses");
-    return res.json();
-}
-
-export async function createCourse(title: string): Promise<Course> {
-    const res = await fetch(`${API}/courses`,{
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title }),
-    });
-    if (!res.ok) throw new Error("Could not create course");
-    return res.json();
-}
-
-export async function askQuestion(courseId: number, question: string): Promise<Answer> {
-  const res = await fetch(`${API}/courses/${courseId}/ask`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ question }),
-  });
-  if (!res.ok) throw new Error("Could not get an answer");
+// every request goes through here, with the login token
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  const token = localStorage.getItem("token");
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  const res = await fetch(`${API}${path}`, { ...init, headers });
+  if (!res.ok) {
+    const data = await res.json().catch(() => null);
+    throw new Error(typeof data?.detail === "string" ? data.detail : `Request failed (${res.status})`);
+  }
   return res.json();
 }
 
-export async function askTeacher(messageId: number): Promise<void> {
-  const res = await fetch(`${API}/messages/${messageId}/help`, { method: "POST" });
-  if (!res.ok) throw new Error("Could not notify the teacher");
-}
+const post = (body: object): RequestInit => ({
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+});
 
-export async function getMessages(courseId: number): Promise<Message[]> {
-  const res = await fetch(`${API}/courses/${courseId}/messages`);
-  if (!res.ok) throw new Error("Could not load questions");
-  return res.json();
-}
+export const auth = (path: "login" | "register", email: string, password: string) =>
+  request<{ token: string; role: string }>(`/${path}`, post({ email, password }));
 
-export async function uploadPdf(courseId: number, file: File): Promise<{ chunks: number }> {
+export const getCourses = () => request<Course[]>("/courses");
+export const createCourse = (title: string) => request<Course>("/courses", post({ title }));
+
+export function uploadPdf(courseId: number, file: File) {
   const body = new FormData();
   body.append("file", file);
-  const res = await fetch(`${API}/courses/${courseId}/pdf`, { method: "POST", body });
-  if (!res.ok) throw new Error("Could not upload the PDF");
-  return res.json();
+  return request<{ chunks: number }>(`/courses/${courseId}/pdf`, { method: "POST", body });
 }
+
+export const askQuestion = (courseId: number, question: string) =>
+  request<Answer>(`/courses/${courseId}/ask`, post({ question }));
+export const askTeacher = (messageId: number) =>
+  request(`/messages/${messageId}/help`, { method: "POST" });
+export const getMyMessages = (courseId: number) =>
+  request<Message[]>(`/courses/${courseId}/my-messages`);
+export const getMessages = (courseId: number) =>
+  request<Message[]>(`/courses/${courseId}/messages`);
+export const replyToMessage = (messageId: number, reply: string) =>
+  request(`/messages/${messageId}/reply`, post({ reply }));
