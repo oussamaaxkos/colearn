@@ -5,3 +5,5 @@ pypdf
 neo4j
 fastembed
 groq
+bcrypt
+pyjwt

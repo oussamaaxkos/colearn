@@ -1,17 +1,15 @@
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from db import connect, init_db
-from fastapi import FastAPI, HTTPException, UploadFile
-from rag import read_pdf_chunks, index_chunks
-from rag import read_pdf_chunks, index_chunks, search_chunks
-from agent import give_hint
 
+from agent import give_hint
+from auth import router as auth_router, current_user, teacher_only
+from db import connect, init_db
+from rag import read_pdf_chunks, index_chunks, search_chunks
 
 init_db()
 app = FastAPI()
-
-app = FastAPI()
+app.include_router(auth_router)
 
 app.add_middleware(
     CORSMiddleware,
@@ -20,17 +18,17 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-class QuestionIn(BaseModel):  # put this after CourseIn
-    question: str
-
 class CourseIn(BaseModel):
     title: str
+
+class QuestionIn(BaseModel):
+    question: str
 
 @app.get("/health")
 def health():
     return {"status":"ok"}
 
-@app.post("/courses")
+@app.post("/courses", dependencies=[Depends(teacher_only)])
 def create_course(course: CourseIn):
     with connect() as conn:
         return conn.execute(
@@ -38,12 +36,12 @@ def create_course(course: CourseIn):
             (course.title,),
         ).fetchone()
 
-@app.get("/courses")
+@app.get("/courses", dependencies=[Depends(current_user)])
 def list_courses():
     with connect() as conn:
         return conn.execute("SELECT id, title FROM courses").fetchall()
 
-@app.post("/courses/{course_id}/pdf")
+@app.post("/courses/{course_id}/pdf", dependencies=[Depends(teacher_only)])
 def upload_pdf(course_id: int, file: UploadFile):
     with connect() as conn:
         if not conn.execute("SELECT 1 FROM courses WHERE id = %s", (course_id,)).fetchone():
@@ -54,7 +52,7 @@ def upload_pdf(course_id: int, file: UploadFile):
     index_chunks(course_id, chunks)
     return {"chunks": len(chunks)}
 
-@app.post("/courses/{course_id}/ask")
+@app.post("/courses/{course_id}/ask", dependencies=[Depends(current_user)])
 def ask(course_id: int, data: QuestionIn):
     chunks = search_chunks(course_id, data.question)
     if not chunks:
@@ -66,7 +64,7 @@ def ask(course_id: int, data: QuestionIn):
             (course_id, data.question, answer),
         ).fetchone()
 
-@app.post("/messages/{message_id}/help")
+@app.post("/messages/{message_id}/help", dependencies=[Depends(current_user)])
 def ask_teacher(message_id: int):
     with connect() as conn:
         row = conn.execute(
@@ -78,15 +76,10 @@ def ask_teacher(message_id: int):
     return row
 
 
-@app.get("/courses/{course_id}/messages")
+@app.get("/courses/{course_id}/messages", dependencies=[Depends(teacher_only)])
 def list_messages(course_id: int):
     with connect() as conn:
         return conn.execute(
             "SELECT * FROM messages WHERE course_id = %s ORDER BY needs_help DESC, created_at DESC",
             (course_id,),
         ).fetchall()
-
-
-if __name__ == "__main__":
-    import uvicorn
-    uvicorn.run(app, host="127.0.0.1", port=8000)
