@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import {
   Course, createCourse, getCourses, getMessages, getNotifications,
-  Message, replyToMessage, sendHint, setReviewMode, uploadPdf,
+  Message, replyToMessage, sendHint, setLevel, uploadPdf,
 } from "@/lib/api";
 
 export default function TeacherPage() {
@@ -61,9 +61,9 @@ export default function TeacherPage() {
     setStatus(`Done: ${res.chunks} chunks`);
   });
 
-  const toggleReview = (review_mode: boolean) => run(async () => {
-    await setReviewMode(selected!.id, review_mode);
-    const updated = { ...selected!, review_mode };
+  const changeLevel = (level: number) => run(async () => {
+    await setLevel(selected!.id, level);
+    const updated = { ...selected!, level };
     setSelected(updated);
     setCourses((current) => current.map((c) => (c.id === updated.id ? updated : c)));
   });
@@ -81,6 +81,7 @@ export default function TeacherPage() {
   return (
     <main className="mx-auto max-w-xl p-8">
       <h1 className="mb-4 text-2xl font-bold">Teacher</h1>
+      <a href="/teacher/dashboard" className="mb-4 inline-block underline">My students</a>
 
       <form action={addCourse} className="mb-4 flex gap-2">
         <input name="title" placeholder="New course" required className="flex-1 rounded border p-2" />
@@ -109,9 +110,13 @@ export default function TeacherPage() {
           </form>
 
           <label className="mb-6 flex items-center gap-2">
-            <input type="checkbox" checked={selected.review_mode}
-              onChange={(e) => toggleReview(e.target.checked)} />
-            Always approve hints before students see them
+            Delegation level
+            <select value={selected.level} onChange={(e) => changeLevel(Number(e.target.value))}
+              className="rounded border p-2">
+              <option value={1}>1. Teacher control</option>
+              <option value={2}>2. Shared control</option>
+              <option value={3}>3. AI delegation</option>
+            </select>
           </label>
 
           <h2 className="mb-2 font-bold">Student questions</h2>

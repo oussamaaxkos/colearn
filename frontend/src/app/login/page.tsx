@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { auth } from "@/lib/api";
+import { getAuthSession } from "@/lib/auth";
 
 export default function LoginPage() {
   const [status, setStatus] = useState("");
@@ -11,9 +12,10 @@ export default function LoginPage() {
     const password = String(form.get("password"));
     try {
       if (path === "register") await auth("register", email, password);
-      const { token, role } = await auth("login", email, password);
+      const { token } = await auth("login", email, password);
       localStorage.setItem("token", token);
-      window.location.href = role === "teacher" ? "/teacher" : "/student";
+      const session = getAuthSession();
+      window.location.replace(session?.role === "teacher" ? "/teacher" : "/student");
     } catch (e) {
       setStatus((e as Error).message);
     }

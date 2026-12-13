@@ -1,0 +1,103 @@
+# CoLearn
+
+AI tutoring platform where the teacher and an AI agent share the job of guiding students.
+The AI gives hints based on course materials, and the teacher reviews, corrects and steps in when needed.
+
+## Features
+
+**Student**
+- Ask questions about a course and get a hint drawn from its PDF
+- Ask for the teacher's help and read the reply
+
+**Teacher**
+- Create courses and upload one PDF per course
+- Choose per course whether hints need approval before students see them
+- Edit and send AI hints, reply to students, get notifications
+- Follow students in a dashboard with a detail page and an event timeline
+
+## How it works
+
+```mermaid
+flowchart LR
+    UI[Next.js] --> API[FastAPI]
+    API --> PG[(Neon Postgres<br>users, courses, messages, events)]
+    API --> N4J[(Neo4j<br>chunks and vectors)]
+    API --> LLM[Groq LLM]
+```
+
+1. **Indexing:** the PDF text is cut into chunks, embedded and stored in Neo4j.
+2. **Question:** the closest chunks of that course are retrieved and sent to the LLM.
+3. **Control:** the hint is shown directly, or held until the teacher approves it.
+
+## Tech stack
+
+Next.js (TypeScript, Tailwind), FastAPI (Python), Neon Postgres, Neo4j 5, fastembed, Groq, Docker Compose.
+
+## Getting started
+
+You need Docker Desktop, a [Neon](https://neon.com) database and a [Groq](https://console.groq.com) API key.
+
+**1. Create `.env` in the project root**
+
+```env
+NEO4J_PASSWORD=at_least_8_characters
+```
+
+**2. Create `backend/.env`**
+
+```env
+DATABASE_URL=your_neon_connection_string
+GROQ_API_KEY=your_groq_key
+JWT_SECRET=a_long_random_text_of_32_characters_or_more
+```
+
+**3. Start**
+
+```bash
+docker compose up --build
+```
+
+| Service | Address |
+|---|---|
+| App | http://localhost:3000/login |
+| API docs | http://localhost:8001/docs |
+| Neo4j Browser | http://localhost:7474 |
+
+**4. Create a teacher.** Register in the app, run this in Neon's SQL Editor, then log in again:
+
+```sql
+UPDATE users SET role = 'teacher' WHERE email = 'you@example.com';
+```
+
+## Project structure
+
+```text
+backend/
+  main.py    API routes
+  auth.py    register, login, roles
+  db.py      tables and event journal
+  rag.py     PDF indexing and search
+  agent.py   hint generation
+frontend/src/
+  lib/api.ts           calls to the backend
+  app/login/           login and register
+  app/student/         chat
+  app/teacher/         courses, dashboard, student pages
+```
+
+## Current limitations
+
+This is a local prototype, not ready for public deployment.
+
+- Anyone can register, and every student sees every course
+- Any teacher sees all courses and students
+- No rate limiting
+- Only PDF text is indexed; images are ignored
+- Questions and course extracts are sent to Groq
+
+## Roadmap
+
+- Delegation levels: decide when the teacher should step in
+- Student memory
+- Concept graph in Neo4j
+- Exercises without AI help, to measure real progress

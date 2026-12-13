@@ -1,13 +1,15 @@
+from datetime import datetime, timedelta, timezone
+from typing import Literal
+
 from fastapi import Depends, FastAPI, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from agent import give_hint
 from auth import router as auth_router, current_user, teacher_only
-from db import connect, init_db
-from rag import read_pdf_chunks, index_chunks, search_chunks
 from db import connect, init_db, log_event
-from datetime import datetime, timedelta, timezone
+from policy import review_reason
+from rag import read_pdf_chunks, index_chunks, search_chunks
 
 WAITING = "Your teacher is checking this hint."
 
@@ -22,24 +24,31 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
 class CourseIn(BaseModel):
     title: str
+
 
 class QuestionIn(BaseModel):
     question: str
 
+
 class ReplyIn(BaseModel):
     reply: str
 
-class ModeIn(BaseModel):
-    review_mode: bool
 
 class HintIn(BaseModel):
     answer: str
 
+
+class LevelIn(BaseModel):
+    level: Literal[1, 2, 3]
+
+
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
 
 # ---------- courses ----------
 
@@ -47,14 +56,16 @@ def health():
 def create_course(course: CourseIn):
     with connect() as conn:
         return conn.execute(
-            "INSERT INTO courses (title) VALUES (%s) RETURNING id, title, review_mode",
+            "INSERT INTO courses (title) VALUES (%s) RETURNING id, title, level",
             (course.title,),
         ).fetchone()
+
 
 @app.get("/courses", dependencies=[Depends(current_user)])
 def list_courses():
     with connect() as conn:
-        return conn.execute("SELECT id, title, review_mode FROM courses ORDER BY id").fetchall()
+        return conn.execute("SELECT id, title, level FROM courses ORDER BY id").fetchall()
+
 
 @app.post("/courses/{course_id}/pdf", dependencies=[Depends(teacher_only)])
 def upload_pdf(course_id: int, file: UploadFile):
@@ -67,11 +78,13 @@ def upload_pdf(course_id: int, file: UploadFile):
     index_chunks(course_id, chunks)
     return {"chunks": len(chunks)}
 
-@app.post("/courses/{course_id}/mode", dependencies=[Depends(teacher_only)])
-def set_mode(course_id: int, data: ModeIn):
+
+@app.post("/courses/{course_id}/level", dependencies=[Depends(teacher_only)])
+def set_level(course_id: int, data: LevelIn):
     with connect() as conn:
-        conn.execute("UPDATE courses SET review_mode = %s WHERE id = %s", (data.review_mode, course_id))
-    return {"review_mode": data.review_mode}
+        conn.execute("UPDATE courses SET level = %s WHERE id = %s", (data.level, course_id))
+    return {"level": data.level}
+
 
 # ---------- student ----------
 
@@ -81,18 +94,29 @@ def ask(course_id: int, data: QuestionIn, user=Depends(current_user)):
     if not chunks:
         raise HTTPException(404, "No PDF indexed for this course")
     answer = give_hint(data.question, chunks)
+    student_id = int(user["sub"])
     with connect() as conn:
-        course = conn.execute("SELECT review_mode FROM courses WHERE id = %s", (course_id,)).fetchone()
-        approved = not course["review_mode"]
+        course = conn.execute("SELECT level FROM courses WHERE id = %s", (course_id,)).fetchone()
+        recent_help = conn.execute(
+            "SELECT COUNT(*) AS total FROM events e JOIN messages m ON m.id = e.message_id "
+            "WHERE m.course_id = %s AND m.user_id = %s AND e.kind = 'help_request' "
+            "AND e.created_at > now() - interval '24 hours'",
+            (course_id, student_id),
+        ).fetchone()["total"]
+        reason = review_reason(course["level"], recent_help)
+        approved = reason is None
         row = conn.execute(
             "INSERT INTO messages (course_id, user_id, question, answer, approved) "
             "VALUES (%s, %s, %s, %s, %s) RETURNING id",
-            (course_id, int(user["sub"]), data.question, answer, approved),
+            (course_id, student_id, data.question, answer, approved),
         ).fetchone()
         log_event(conn, "question", row["id"], user)
         if approved:
             log_event(conn, "hint_shown", row["id"], user)
+        else:
+            log_event(conn, "held_for_review", row["id"], user, reason)
     return {"id": row["id"], "answer": answer if approved else WAITING}
+
 
 @app.get("/courses/{course_id}/my-messages")
 def my_messages(course_id: int, user=Depends(current_user)):
@@ -103,6 +127,7 @@ def my_messages(course_id: int, user=Depends(current_user)):
             "WHERE course_id = %s AND user_id = %s ORDER BY created_at",
             (WAITING, course_id, int(user["sub"])),
         ).fetchall()
+
 
 @app.post("/messages/{message_id}/help")
 def ask_teacher(message_id: int, user=Depends(current_user)):
@@ -118,6 +143,7 @@ def ask_teacher(message_id: int, user=Depends(current_user)):
         raise HTTPException(404, "Message not found")
     return row
 
+
 # ---------- teacher ----------
 
 @app.get("/courses/{course_id}/messages", dependencies=[Depends(teacher_only)])
@@ -128,6 +154,7 @@ def list_messages(course_id: int):
             "WHERE m.course_id = %s ORDER BY m.needs_help DESC, m.created_at DESC",
             (course_id,),
         ).fetchall()
+
 
 @app.post("/messages/{message_id}/reply")
 def reply(message_id: int, data: ReplyIn, user=Depends(teacher_only)):
@@ -143,35 +170,6 @@ def reply(message_id: int, data: ReplyIn, user=Depends(teacher_only)):
         raise HTTPException(404, "Message not found")
     return row
 
-@app.post("/messages/{message_id}/approve")
-def approve(message_id: int, user=Depends(teacher_only)):
-    with connect() as conn:
-        row = conn.execute(
-            "UPDATE messages SET approved = TRUE WHERE id = %s AND NOT approved RETURNING id",
-            (message_id,),
-        ).fetchone()
-        if row:
-            log_event(conn, "approval", message_id, user)
-    return {"approved": True}
-
-@app.get("/notifications", dependencies=[Depends(teacher_only)])
-def notifications():
-    with connect() as conn:
-        return conn.execute(
-            "SELECT course_id, COUNT(*) AS pending FROM messages "
-            "WHERE needs_help OR NOT approved GROUP BY course_id"
-        ).fetchall()
-
-@app.get("/courses/{course_id}/events", dependencies=[Depends(teacher_only)])
-def list_events(course_id: int):
-    with connect() as conn:
-        return conn.execute(
-            "SELECT e.kind, e.message_id, u.email, e.created_at FROM events e "
-            "JOIN messages m ON m.id = e.message_id "
-            "JOIN users u ON u.id = e.actor_id "
-            "WHERE m.course_id = %s ORDER BY e.id",
-            (course_id,),
-        ).fetchall()
 
 @app.post("/messages/{message_id}/hint")
 def send_hint(message_id: int, data: HintIn, user=Depends(teacher_only)):
@@ -189,6 +187,29 @@ def send_hint(message_id: int, data: HintIn, user=Depends(teacher_only)):
     return row
 
 
+@app.get("/notifications", dependencies=[Depends(teacher_only)])
+def notifications():
+    with connect() as conn:
+        return conn.execute(
+            "SELECT course_id, COUNT(*) AS pending FROM messages "
+            "WHERE needs_help OR NOT approved GROUP BY course_id"
+        ).fetchall()
+
+
+@app.get("/courses/{course_id}/events", dependencies=[Depends(teacher_only)])
+def list_events(course_id: int):
+    with connect() as conn:
+        return conn.execute(
+            "SELECT e.kind, e.detail, e.message_id, u.email, e.created_at FROM events e "
+            "JOIN messages m ON m.id = e.message_id "
+            "JOIN users u ON u.id = e.actor_id "
+            "WHERE m.course_id = %s ORDER BY e.id",
+            (course_id,),
+        ).fetchall()
+
+
+# ---------- dashboard ----------
+
 def status_of(s):
     if s["open_help"]:
         return "Needs help"
@@ -200,6 +221,7 @@ def status_of(s):
     if s["help_requests"] >= 3:
         return "Watch"
     return "Active"
+
 
 @app.get("/students", dependencies=[Depends(teacher_only)])
 def list_students():
@@ -219,6 +241,7 @@ def list_students():
         """).fetchall()
     return [{**r, "status": status_of(r)} for r in rows]
 
+
 @app.get("/students/{student_id}", dependencies=[Depends(teacher_only)])
 def student_detail(student_id: int):
     with connect() as conn:
@@ -233,12 +256,10 @@ def student_detail(student_id: int):
             "WHERE m.user_id = %s ORDER BY m.created_at DESC", (student_id,)
         ).fetchall()
         events = conn.execute(
-            "SELECT e.kind, e.message_id, e.created_at FROM events e "
+            "SELECT e.kind, e.detail, e.message_id, e.created_at FROM events e "
             "JOIN messages m ON m.id = e.message_id "
             "WHERE m.user_id = %s ORDER BY e.id", (student_id,)
         ).fetchall()
     for m in messages:
         m["events"] = [e for e in events if e["message_id"] == m["id"]]
     return {"email": student["email"], "messages": messages}
-
-

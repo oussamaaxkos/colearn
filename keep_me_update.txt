@@ -1,0 +1,95 @@
+[Project overview]: Project read: CoLearn is a Next.js 16/React 19 frontend with a FastAPI/PostgreSQL/Neo4j backend. The student flow asks course questions and can request teacher help. The teacher flow creates courses, uploads PDFs, delegates AI control, replies, and reviews student activity.
+
+[teacher/students/[id]/page.tsx]: The tagged page loads one student by dynamic route ID, calls /students/{id}, and renders questions, hints, teacher replies, and event history. It currently uses a Suspense wrapper but does no separate async work inside Suspense, and useEffect performs the real loading.
+
+[Next]: Replace the default Next.js root page with a role-aware entry point or redirect users to /login, /student, or /teacher according to their stored login role.
+
+[frontend/src/app/page.tsx]: Replaced the default Next.js starter page with a client-side redirect: unauthenticated users go to /login, teachers go to /teacher, and students go to /student.
+Code added:
+"use client";
+
+import { useEffect } from "react";
+
+export default function Home() {
+  useEffect(() => {
+    const token = localStorage.getItem("token");
+    const role = localStorage.getItem("role");
+
+    if (!token) {
+      window.location.replace("/login");
+    } else if (role === "teacher") {
+      window.location.replace("/teacher");
+    } else if (role === "student") {
+      window.location.replace("/student");
+    } else {
+      window.location.replace("/login");
+    }
+  }, []);
+
+  return <main className="p-8">Redirecting...</main>;
+}
+
+[frontend/src/app/login/page.tsx]: Updated login/register submission to store the authenticated user's role in localStorage alongside the JWT token so the root page can route the user correctly.
+Code added:
+localStorage.setItem("token", token);
+localStorage.setItem("role", role);
+
+[frontend/src/lib/auth.ts]: Added shared JWT-based authentication helpers. The JWT payload is decoded client-side only for routing and expiry checks; the backend remains responsible for cryptographic verification and authorization.
+Code added:
+export type AuthSession = {
+  role: "student" | "teacher";
+};
+
+export function clearAuthSession() {
+  localStorage.removeItem("token");
+  localStorage.removeItem("role");
+}
+
+export function getAuthSession(): AuthSession | null {
+  const token = localStorage.getItem("token");
+  if (!token) return null;
+
+  try {
+    const encodedPayload = token.split(".")[1];
+    const base64 = encodedPayload.replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64.padEnd(base64.length + ((4 - base64.length % 4) % 4), "=");
+    const payload = JSON.parse(atob(padded)) as { role?: string; exp?: number };
+
+    if (!payload.exp || payload.exp * 1000 <= Date.now()) {
+      clearAuthSession();
+      return null;
+    }
+    if (payload.role !== "student" && payload.role !== "teacher") {
+      clearAuthSession();
+      return null;
+    }
+    return { role: payload.role };
+  } catch {
+    clearAuthSession();
+    return null;
+  }
+}
+
+export function logout() {
+  clearAuthSession();
+  window.location.replace("/login");
+}
+
+[frontend/src/components/RequireRole.tsx]: Added a role guard that validates the JWT role and expiry, redirects unauthenticated users to login, and redirects users attempting to enter the wrong role area.
+
+[frontend/src/components/LogoutButton.tsx]: Added logout UI that clears the stored session and redirects to login.
+
+[frontend/src/app/teacher/layout.tsx]: Added teacher-only layout protection and a logout button for all teacher routes.
+
+[frontend/src/app/student/layout.tsx]: Added student-only layout protection and a logout button for the student route.
+
+[frontend/src/app/login/page.tsx]: Removed storage of a separate role value. Login now stores only the JWT token, then decodes the session role from that token for routing.
+Code changed:
+const { token } = await auth("login", email, password);
+localStorage.setItem("token", token);
+const session = getAuthSession();
+window.location.replace(session?.role === "teacher" ? "/teacher" : "/student");
+
+[frontend/src/app/page.tsx]: Removed localStorage role lookup. The root route now reads role and expiry from the JWT payload.
+
+[frontend/src/lib/api.ts]: API requests with a 401 response now clear the token/session and redirect to login. Wrong-login responses do not clear when no token is present.

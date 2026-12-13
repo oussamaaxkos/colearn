@@ -27,7 +27,7 @@ function Detail() {
           {m.teacher_reply && <p className="mt-2">Your reply: {m.teacher_reply}</p>}
           <ul className="mt-2 text-sm opacity-70">
             {m.events.map((e, i) => (
-              <li key={i}>{e.kind.replace("_", " ")}: {new Date(e.created_at).toLocaleString()}</li>
+              <li key={i}>{e.kind.replaceAll("_", " ")}{e.detail && ` (${e.detail})`}: {new Date(e.created_at).toLocaleString()}</li>
             ))}
           </ul>
         </div>
