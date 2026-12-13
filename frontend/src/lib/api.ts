@@ -18,6 +18,15 @@ export const getNotifications = () =>
 export const sendHint = (messageId: number, answer: string) =>
   request(`/messages/${messageId}/hint`, post({ answer }));
 
+export type Student = {
+    email: string; questions: number; help_requests: number; status: string;
+};
+
+export const getStudents = () => request<Student[]>("/students");
+
+
+
+
 // every request goes through here, with the login token
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);

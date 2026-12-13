@@ -7,6 +7,7 @@ from auth import router as auth_router, current_user, teacher_only
 from db import connect, init_db
 from rag import read_pdf_chunks, index_chunks, search_chunks
 from db import connect, init_db, log_event
+from datetime import datetime, timedelta, timezone
 
 WAITING = "Your teacher is checking this hint."
 
@@ -186,3 +187,36 @@ def send_hint(message_id: int, data: HintIn, user=Depends(teacher_only)):
             raise HTTPException(404, "Message not found")
         log_event(conn, "teacher_hint", message_id, user)
     return row
+
+
+def status_of(s):
+    if s["open_help"]:
+        return "Needs help"
+    last = s["last_activity"]
+    if last and last.tzinfo is None:
+        last = last.replace(tzinfo=timezone.utc)  # Neon stores UTC by default
+    if not last or last < datetime.now(timezone.utc) - timedelta(days=7):
+        return "Inactive"
+    if s["help_requests"] >= 3:
+        return "Watch"
+    return "Active"
+
+@app.get("/students", dependencies=[Depends(teacher_only)])
+def list_students():
+    with connect() as conn:
+        rows = conn.execute("""
+            SELECT u.email,
+                   COUNT(DISTINCT m.id) AS questions,
+                   COUNT(DISTINCT m.id) FILTER (WHERE m.needs_help) AS open_help,
+                   COUNT(DISTINCT e.id) AS help_requests,
+                   MAX(m.created_at) AS last_activity
+            FROM users u
+            LEFT JOIN messages m ON m.user_id = u.id
+            LEFT JOIN events e ON e.message_id = m.id AND e.kind = 'help_request'
+            WHERE u.role = 'student'
+            GROUP BY u.id, u.email
+            ORDER BY open_help DESC, last_activity DESC NULLS LAST
+        """).fetchall()
+    return [{**r, "status": status_of(r)} for r in rows]
+
+
