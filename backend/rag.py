@@ -10,9 +10,15 @@ def read_pdf_chunks(file, size=400, overlap=50):
     return [text[i:i + size] for i in range(0, len(text), size - overlap)]
 
 def index_chunks(course_id, chunks):
+    if not chunks:
+        raise ValueError("Cannot index an empty list of PDF chunks")
+
     model = TextEmbedding(MODEL, cache_dir="/models")  # downloads the first time
-    rows = [{"text": t, "embedding": v.tolist()}
-            for t, v in zip(chunks, model.embed(chunks))]
+    embeddings = list(model.embed(chunks))
+    if len(embeddings) != len(chunks):
+        raise RuntimeError("Embedding model returned an unexpected number of vectors")
+    rows = [{"text": text, "embedding": vector.tolist()}
+            for text, vector in zip(chunks, embeddings)]
     auth = ("neo4j", os.environ["NEO4J_PASSWORD"])
     with GraphDatabase.driver("bolt://neo4j:7687", auth=auth) as driver:
         driver.execute_query("""
@@ -24,13 +30,26 @@ def index_chunks(course_id, chunks):
         driver.execute_query("""
             MERGE (course:Course {id: $course_id})
             WITH course
-            OPTIONAL MATCH (course)-[:HAS_CHUNK]->(old:Chunk)
+            OPTIONAL MATCH (old:Chunk {courseId: $course_id})
             DETACH DELETE old
             WITH DISTINCT course
             UNWIND $rows AS row
             CREATE (course)-[:HAS_CHUNK]->(:Chunk {
                 courseId: $course_id, text: row.text, embedding: row.embedding})
         """, course_id=course_id, rows=rows)
+
+
+def delete_course_index(course_id):
+    auth = ("neo4j", os.environ["NEO4J_PASSWORD"])
+    with GraphDatabase.driver("bolt://neo4j:7687", auth=auth) as driver:
+        driver.execute_query("""
+            OPTIONAL MATCH (old:Chunk {courseId: $course_id})
+            DETACH DELETE old
+            WITH DISTINCT $course_id AS course_id
+            OPTIONAL MATCH (course:Course {id: course_id})
+            DETACH DELETE course
+        """, course_id=course_id)
+
 
 def search_chunks(course_id, question, k=4):
     model = TextEmbedding(MODEL, cache_dir="/models")

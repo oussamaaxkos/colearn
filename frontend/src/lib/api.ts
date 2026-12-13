@@ -1,6 +1,12 @@
 const API = "http://localhost:8001";
 
-export type Course = { id: number; title: string; level: number };
+export type Course = {
+  id: number;
+  title: string;
+  level: number;
+  pdf_status: "unknown" | "not_indexed" | "indexing" | "indexed" | "failed";
+  indexed_chunks: number | null;
+};
 export type Answer = { id: number; answer: string };
 export type Message = {
   id: number; question: string; answer: string; needs_help: boolean;
@@ -48,13 +54,20 @@ export const auth = (path: "login" | "register", email: string, password: string
 // courses
 export const getCourses = () => request<Course[]>("/courses");
 export const createCourse = (title: string) => request<Course>("/courses", post({ title }));
+export const updateCourse = (courseId: number, title: string) =>
+  request<Course>(`/courses/${courseId}`, { ...post({ title }), method: "PUT" });
+export const deleteCourse = (courseId: number) =>
+  request<{ id: number }>(`/courses/${courseId}`, { method: "DELETE" });
 export const setLevel = (courseId: number, level: number) =>
   request(`/courses/${courseId}/level`, post({ level }));
 
 export function uploadPdf(courseId: number, file: File) {
   const body = new FormData();
   body.append("file", file);
-  return request<{ chunks: number }>(`/courses/${courseId}/pdf`, { method: "POST", body });
+  return request<{ chunks: number; pdf_status: Course["pdf_status"] }>(
+    `/courses/${courseId}/pdf`,
+    { method: "POST", body },
+  );
 }
 
 // student

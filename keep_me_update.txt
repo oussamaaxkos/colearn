@@ -93,3 +93,493 @@ window.location.replace(session?.role === "teacher" ? "/teacher" : "/student");
 [frontend/src/app/page.tsx]: Removed localStorage role lookup. The root route now reads role and expiry from the JWT payload.
 
 [frontend/src/lib/api.ts]: API requests with a 401 response now clear the token/session and redirect to login. Wrong-login responses do not clear when no token is present.
+
+[backend/tests/test_policy.py]: Added pytest unit tests for the delegation policy: teacher control always holds hints, shared control allows hints below the help threshold and holds at the threshold, and AI delegation allows hints.
+Code added:
+import pytest
+
+from policy import AI_DELEGATION, SHARED_CONTROL, TEACHER_CONTROL, review_reason
+
+
+@pytest.mark.parametrize("recent_help", [0, 1, 2, 10])
+def test_teacher_control_always_requires_review(recent_help):
+    assert review_reason(TEACHER_CONTROL, recent_help) == "teacher control"
+
+
+@pytest.mark.parametrize("recent_help", [0, 1])
+def test_shared_control_allows_hints_below_help_limit(recent_help):
+    assert review_reason(SHARED_CONTROL, recent_help) is None
+
+
+def test_shared_control_requires_review_at_help_limit():
+    assert review_reason(SHARED_CONTROL, 2) == "2 help requests in 24 hours"
+
+
+def test_ai_delegation_allows_hints_regardless_of_help_count():
+    assert review_reason(AI_DELEGATION, 100) is None
+
+[backend/requirements-dev.txt]: Added development dependency instructions that include the backend requirements and pytest.
+Code added:
+-r requirements.txt
+pytest
+
+[pytest.ini]: Configured root-level pytest discovery to search backend/tests and add backend to Python's import path.
+Code added:
+[pytest]
+pythonpath = backend
+testpaths = backend/tests
+
+[backend/db.py]: Added PDF-index metadata columns. Existing courses receive "unknown" status because their existing Neo4j indexes cannot be safely inferred from PostgreSQL metadata; new courses default to "not_indexed" and zero chunks.
+Code added:
+conn.execute("ALTER TABLE courses ADD COLUMN IF NOT EXISTS pdf_status TEXT")
+conn.execute("ALTER TABLE courses ADD COLUMN IF NOT EXISTS indexed_chunks INTEGER")
+conn.execute("UPDATE courses SET pdf_status = 'unknown' WHERE pdf_status IS NULL")
+conn.execute("ALTER TABLE courses ALTER COLUMN pdf_status SET DEFAULT 'not_indexed'")
+conn.execute("ALTER TABLE courses ALTER COLUMN pdf_status SET NOT NULL")
+conn.execute("ALTER TABLE courses ALTER COLUMN indexed_chunks SET DEFAULT 0")
+
+[backend/rag.py]: Added empty/incomplete embedding guards, atomic index replacement in one Neo4j query, and Neo4j course-index cleanup.
+Code added:
+if not chunks:
+    raise ValueError("Cannot index an empty list of PDF chunks")
+
+model = TextEmbedding(MODEL, cache_dir="/models")
+embeddings = list(model.embed(chunks))
+if len(embeddings) != len(chunks):
+    raise RuntimeError("Embedding model returned an unexpected number of vectors")
+rows = [{"text": text, "embedding": vector.tolist()}
+        for text, vector in zip(chunks, embeddings)]
+auth = ("neo4j", os.environ["NEO4J_PASSWORD"])
+with GraphDatabase.driver("bolt://neo4j:7687", auth=auth) as driver:
+    driver.execute_query("""
+        CREATE VECTOR INDEX chunk_embedding IF NOT EXISTS
+        FOR (c:Chunk) ON (c.embedding)
+        OPTIONS {indexConfig: {`vector.dimensions`: 384,
+                               `vector.similarity_function`: 'cosine'}}
+    """)
+    driver.execute_query("""
+        MERGE (course:Course {id: $course_id})
+        WITH course
+        OPTIONAL MATCH (old:Chunk {courseId: $course_id})
+        DETACH DELETE old
+        WITH DISTINCT course
+        UNWIND $rows AS row
+        CREATE (course)-[:HAS_CHUNK]->(:Chunk {
+            courseId: $course_id, text: row.text, embedding: row.embedding})
+    """, course_id=course_id, rows=rows)
+
+def delete_course_index(course_id):
+    auth = ("neo4j", os.environ["NEO4J_PASSWORD"])
+    with GraphDatabase.driver("bolt://neo4j:7687", auth=auth) as driver:
+        driver.execute_query("""
+            OPTIONAL MATCH (old:Chunk {courseId: $course_id})
+            DETACH DELETE old
+            WITH DISTINCT $course_id AS course_id
+            OPTIONAL MATCH (course:Course {id: course_id})
+            DETACH DELETE course
+        """, course_id=course_id)
+
+[backend/main.py]: Added non-empty title normalization, teacher-only course rename/delete APIs, deletion protection for student history and ongoing indexing, course PDF-status fields, and upload lifecycle updates.
+Code added:
+def normalize_course_title(title: str) -> str:
+    title = title.strip()
+    if not title:
+        raise HTTPException(422, "Course title cannot be empty")
+    return title
+
+@app.post("/courses", dependencies=[Depends(teacher_only)])
+def create_course(course: CourseIn):
+    with connect() as conn:
+        return conn.execute(
+            "INSERT INTO courses (title, pdf_status, indexed_chunks) "
+            "VALUES (%s, 'not_indexed', 0) "
+            "RETURNING id, title, level, pdf_status, indexed_chunks",
+            (normalize_course_title(course.title),),
+        ).fetchone()
+
+@app.get("/courses", dependencies=[Depends(current_user)])
+def list_courses():
+    with connect() as conn:
+        return conn.execute(
+            "SELECT id, title, level, pdf_status, indexed_chunks FROM courses ORDER BY id"
+        ).fetchall()
+
+@app.put("/courses/{course_id}", dependencies=[Depends(teacher_only)])
+def update_course(course_id: int, course: CourseIn):
+    with connect() as conn:
+        row = conn.execute(
+            "UPDATE courses SET title = %s WHERE id = %s "
+            "RETURNING id, title, level, pdf_status, indexed_chunks",
+            (normalize_course_title(course.title), course_id),
+        ).fetchone()
+    if not row:
+        raise HTTPException(404, "Course not found")
+    return row
+
+@app.delete("/courses/{course_id}", dependencies=[Depends(teacher_only)])
+def delete_course(course_id: int):
+    with connect() as conn:
+        course = conn.execute(
+            "SELECT id FROM courses WHERE id = %s FOR UPDATE", (course_id,)
+        ).fetchone()
+        if not course:
+            raise HTTPException(404, "Course not found")
+        if conn.execute(
+            "SELECT 1 FROM messages WHERE course_id = %s LIMIT 1", (course_id,)
+        ).fetchone():
+            raise HTTPException(409, "Cannot delete a course with student messages")
+        if conn.execute(
+            "SELECT pdf_status FROM courses WHERE id = %s", (course_id,)
+        ).fetchone()["pdf_status"] == "indexing":
+            raise HTTPException(409, "Cannot delete a course while its PDF is indexing")
+        delete_course_index(course_id)
+        conn.execute("DELETE FROM courses WHERE id = %s", (course_id,))
+    return {"id": course_id}
+
+@app.post("/courses/{course_id}/pdf", dependencies=[Depends(teacher_only)])
+def upload_pdf(course_id: int, file: UploadFile):
+    with connect() as conn:
+        course = conn.execute(
+            "SELECT pdf_status FROM courses WHERE id = %s FOR UPDATE", (course_id,)
+        ).fetchone()
+        if not course:
+            raise HTTPException(404, "Course not found")
+        if course["pdf_status"] == "indexing":
+            raise HTTPException(409, "A PDF is already being indexed for this course")
+        conn.execute(
+            "UPDATE courses SET pdf_status = 'indexing' WHERE id = %s", (course_id,)
+        )
+    try:
+        chunks = read_pdf_chunks(file.file)
+        if not chunks:
+            raise HTTPException(400, "No text found in this PDF")
+        index_chunks(course_id, chunks)
+    except Exception:
+        with connect() as conn:
+            conn.execute(
+                "UPDATE courses SET pdf_status = 'failed' WHERE id = %s", (course_id,)
+            )
+        raise
+    with connect() as conn:
+        course = conn.execute(
+            "UPDATE courses SET pdf_status = 'indexed', indexed_chunks = %s "
+            "WHERE id = %s RETURNING id",
+            (len(chunks), course_id),
+        ).fetchone()
+    if not course:
+        raise HTTPException(404, "Course not found")
+    return {"chunks": len(chunks), "pdf_status": "indexed"}
+
+[frontend/src/lib/api.ts]: Extended course metadata and added client calls for course update and deletion.
+Code added:
+export type Course = {
+  id: number;
+  title: string;
+  level: number;
+  pdf_status: "unknown" | "not_indexed" | "indexing" | "indexed" | "failed";
+  indexed_chunks: number | null;
+};
+
+export const updateCourse = (courseId: number, title: string) =>
+  request<Course>(`/courses/${courseId}`, { ...post({ title }), method: "PUT" });
+export const deleteCourse = (courseId: number) =>
+  request<{ id: number }>(`/courses/${courseId}`, { method: "DELETE" });
+
+return request<{ chunks: number; pdf_status: Course["pdf_status"] }>(
+  `/courses/${courseId}/pdf`,
+  { method: "POST", body },
+);
+
+[frontend/src/app/teacher/page.tsx]: Added course rename/delete forms, deletion confirmation, PDF status/count text, and upload progress/result refresh behavior. Course deletion is prevented by the backend if student message history exists.
+Code added:
+function pdfStatusLabel(course: Course) {
+  if (course.pdf_status === "indexed") {
+    return `Indexed - ${course.indexed_chunks ?? 0} chunks`;
+  }
+  if (course.pdf_status === "indexing") return "Indexing";
+  if (course.pdf_status === "failed") {
+    if (course.indexed_chunks === null) {
+      return "Replacement failed - previous index status unknown";
+    }
+    return course.indexed_chunks > 0
+      ? `Replacement failed - previous index retained (${course.indexed_chunks} chunks)`
+      : "Indexing failed - no index available";
+  }
+  if (course.pdf_status === "unknown") return "Existing index status unknown";
+  return "No PDF indexed";
+}
+
+const renameCourse = (form: FormData) => run(async () => {
+  const title = String(form.get("title")).trim();
+  const updated = await updateCourse(selected!.id, title);
+  setSelected(updated);
+  setCourses((current) => current.map((course) => course.id === updated.id ? updated : course));
+});
+
+const removeCourse = () => {
+  if (!selected || !window.confirm(
+    "Delete this course? Courses with student questions cannot be deleted.",
+  )) return;
+  return run(async () => {
+    await deleteCourse(selected.id);
+    setCourses((current) => current.filter((course) => course.id !== selected.id));
+    setSelected(undefined);
+    setMessages([]);
+  });
+};
+
+<section className="mb-4 rounded border p-3">
+  <p className="mb-2 text-sm">{pdfStatusLabel(selected)}</p>
+  <form action={renameCourse} className="flex gap-2">
+    <input
+      key={`${selected.id}-${selected.title}`}
+      name="title"
+      defaultValue={selected.title}
+      required
+      disabled={uploading}
+      className="flex-1 rounded border p-2"
+      aria-label="Course title"
+    />
+    <button disabled={uploading} className="rounded border px-3">Save title</button>
+  </form>
+  <button type="button" onClick={removeCourse} disabled={uploading}
+    className="mt-2 text-sm text-red-600 underline">
+    Delete course
+  </button>
+</section>
+
+[frontend/src/app/teacher/page.tsx]: Added upload lifecycle code to show indexing progress, update the displayed indexed count on success, and reload the saved status after a failed attempt.
+Code added:
+const upload = (form: FormData) => run(async () => {
+  setStatus("Indexing the PDF...");
+  const courseId = selected!.id;
+  const indexing = { ...selected!, pdf_status: "indexing" as const };
+  setSelected(indexing);
+  setCourses((current) => current.map((course) => course.id === courseId ? indexing : course));
+  setUploading(true);
+  try {
+    const res = await uploadPdf(courseId, form.get("file") as File);
+    const updated = {
+      ...indexing,
+      pdf_status: res.pdf_status,
+      indexed_chunks: res.chunks,
+    };
+    setSelected(updated);
+    setCourses((current) => current.map((course) => course.id === courseId ? updated : course));
+    setStatus(`PDF indexed: ${res.chunks} chunks`);
+  } catch (error) {
+    const errorMessage = error instanceof Error ? error.message : String(error);
+    try {
+      const refreshed = await getCourses();
+      setCourses(refreshed);
+      setSelected(refreshed.find((course) => course.id === courseId));
+    } catch (refreshError) {
+      const refreshMessage = refreshError instanceof Error
+        ? refreshError.message
+        : String(refreshError);
+      throw new Error(
+        `${errorMessage}; could not refresh course status: ${refreshMessage}`,
+      );
+    }
+    throw error;
+  } finally {
+    setUploading(false);
+  }
+});
+
+[frontend/src/app/teacher/page.tsx]: Updated the polling effect to depend on the selected course ID rather than the whole selected object.
+Code added:
+const selectedId = selected?.id;
+if (selectedId !== undefined) getMessages(selectedId).then(setMessages).catch(showError);
+}, [selectedId]);
+
+[backend/tests/test_courses.py]: Test file code:
+import importlib
+
+import db
+import pytest
+from fastapi import HTTPException
+
+
+@pytest.fixture(scope="module")
+def main_module():
+    original_init_db = db.init_db
+    db.init_db = lambda: None
+    try:
+        return importlib.import_module("main")
+    finally:
+        db.init_db = original_init_db
+
+
+class FakeResult:
+    def __init__(self, row):
+        self.row = row
+
+    def fetchone(self):
+        return self.row
+
+
+class FakeConnection:
+    def __init__(self, has_messages=False, pdf_status="not_indexed", exists=True):
+        self.has_messages = has_messages
+        self.pdf_status = pdf_status
+        self.exists = exists
+        self.queries = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        return False
+
+    def execute(self, query, parameters=None):
+        self.queries.append((query, parameters))
+        if query.startswith("SELECT id FROM courses"):
+            return FakeResult({"id": 7} if self.exists else None)
+        if query.startswith("SELECT 1 FROM messages"):
+            return FakeResult({"exists": 1} if self.has_messages else None)
+        if query.startswith("SELECT pdf_status FROM courses"):
+            return FakeResult({"pdf_status": self.pdf_status})
+        if query.startswith("UPDATE courses SET title"):
+            return FakeResult({
+                "id": 7,
+                "title": parameters[0],
+                "level": 3,
+                "pdf_status": self.pdf_status,
+                "indexed_chunks": 0,
+            })
+        return FakeResult(None)
+
+
+def test_delete_course_refuses_to_delete_student_history(main_module, monkeypatch):
+    connection = FakeConnection(has_messages=True)
+    deleted_indexes = []
+    monkeypatch.setattr(main_module, "connect", lambda: connection)
+    monkeypatch.setattr(main_module, "delete_course_index", deleted_indexes.append)
+
+    with pytest.raises(HTTPException) as error:
+        main_module.delete_course(7)
+
+    assert error.value.status_code == 409
+    assert deleted_indexes == []
+
+
+def test_delete_course_removes_graph_index_when_course_is_empty(main_module, monkeypatch):
+    connection = FakeConnection()
+    deleted_indexes = []
+    monkeypatch.setattr(main_module, "connect", lambda: connection)
+    monkeypatch.setattr(main_module, "delete_course_index", deleted_indexes.append)
+
+    assert main_module.delete_course(7) == {"id": 7}
+    assert deleted_indexes == [7]
+
+
+def test_delete_course_is_blocked_while_pdf_is_indexing(main_module, monkeypatch):
+    connection = FakeConnection(pdf_status="indexing")
+    deleted_indexes = []
+    monkeypatch.setattr(main_module, "connect", lambda: connection)
+    monkeypatch.setattr(main_module, "delete_course_index", deleted_indexes.append)
+
+    with pytest.raises(HTTPException) as error:
+        main_module.delete_course(7)
+
+    assert error.value.status_code == 409
+    assert deleted_indexes == []
+
+
+def test_update_course_trims_the_new_title(main_module, monkeypatch):
+    connection = FakeConnection()
+    monkeypatch.setattr(main_module, "connect", lambda: connection)
+
+    updated = main_module.update_course(7, main_module.CourseIn(title="  Algebra  "))
+
+    assert updated["title"] == "Algebra"
+    assert connection.queries[0][1] == ("Algebra", 7)
+
+
+def test_update_course_rejects_a_blank_title(main_module, monkeypatch):
+    connection = FakeConnection()
+    monkeypatch.setattr(main_module, "connect", lambda: connection)
+
+    with pytest.raises(HTTPException) as error:
+        main_module.update_course(7, main_module.CourseIn(title="  "))
+
+    assert error.value.status_code == 422
+    assert connection.queries == []
+
+[backend/tests/test_rag.py]: Test file code:
+import pytest
+
+import rag
+
+
+class FakeVector:
+    def tolist(self):
+        return [0.0] * 384
+
+
+class FakeEmbeddingModel:
+    def embed(self, chunks):
+        return (FakeVector() for _ in chunks)
+
+
+class FakeDriver:
+    def __init__(self):
+        self.queries = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        return False
+
+    def execute_query(self, query, **parameters):
+        self.queries.append((query, parameters))
+
+
+def test_index_chunks_replaces_existing_chunks_in_one_query(monkeypatch):
+    driver = FakeDriver()
+    monkeypatch.setenv("NEO4J_PASSWORD", "test")
+    monkeypatch.setattr(rag, "TextEmbedding", lambda *args, **kwargs: FakeEmbeddingModel())
+    monkeypatch.setattr(rag.GraphDatabase, "driver", lambda *args, **kwargs: driver)
+
+    rag.index_chunks(7, ["replacement chunk"])
+
+    replacement_query, parameters = driver.queries[1]
+    assert "DETACH DELETE old" in replacement_query
+    assert "CREATE (course)-[:HAS_CHUNK]->(:Chunk" in replacement_query
+    assert parameters["course_id"] == 7
+    assert parameters["rows"][0]["text"] == "replacement chunk"
+
+
+def test_index_chunks_rejects_empty_input_before_connecting(monkeypatch):
+    def fail_if_connected(*args, **kwargs):
+        pytest.fail("Neo4j should not be contacted for empty input")
+
+    monkeypatch.setattr(rag.GraphDatabase, "driver", fail_if_connected)
+
+    with pytest.raises(ValueError, match="empty list"):
+        rag.index_chunks(7, [])
+
+
+def test_index_chunks_rejects_incomplete_embeddings_before_replacing(monkeypatch):
+    class IncompleteEmbeddingModel:
+        def embed(self, chunks):
+            return iter(())
+
+    def fail_if_connected(*args, **kwargs):
+        pytest.fail("Neo4j should not be contacted for incomplete embeddings")
+
+    monkeypatch.setattr(
+        rag,
+        "TextEmbedding",
+        lambda *args, **kwargs: IncompleteEmbeddingModel(),
+    )
+    monkeypatch.setattr(rag.GraphDatabase, "driver", fail_if_connected)
+
+    with pytest.raises(RuntimeError, match="unexpected number"):
+        rag.index_chunks(7, ["chunk"])
+
+[backend/tests/test_courses.py]: Added tests for title normalization, blank-title rejection, deletion history protection, and blocking deletion during indexing.
+
+[backend/tests/test_rag.py]: Added tests for replacement writes being submitted in a single Neo4j query, rejecting empty chunk input, and rejecting incomplete embeddings before database access.

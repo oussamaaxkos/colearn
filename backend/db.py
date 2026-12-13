@@ -16,6 +16,12 @@ def init_db():
                 title TEXT NOT NULL
             )
         """)
+        conn.execute("ALTER TABLE courses ADD COLUMN IF NOT EXISTS pdf_status TEXT")
+        conn.execute("ALTER TABLE courses ADD COLUMN IF NOT EXISTS indexed_chunks INTEGER")
+        conn.execute("UPDATE courses SET pdf_status = 'unknown' WHERE pdf_status IS NULL")
+        conn.execute("ALTER TABLE courses ALTER COLUMN pdf_status SET DEFAULT 'not_indexed'")
+        conn.execute("ALTER TABLE courses ALTER COLUMN pdf_status SET NOT NULL")
+        conn.execute("ALTER TABLE courses ALTER COLUMN indexed_chunks SET DEFAULT 0")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS messages (
                 id SERIAL PRIMARY KEY,

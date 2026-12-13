@@ -9,7 +9,7 @@ from agent import give_hint
 from auth import router as auth_router, current_user, teacher_only
 from db import connect, init_db, log_event
 from policy import review_reason
-from rag import read_pdf_chunks, index_chunks, search_chunks
+from rag import read_pdf_chunks, index_chunks, delete_course_index, search_chunks
 
 WAITING = "Your teacher is checking this hint."
 
@@ -27,6 +27,13 @@ app.add_middleware(
 
 class CourseIn(BaseModel):
     title: str
+
+
+def normalize_course_title(title: str) -> str:
+    title = title.strip()
+    if not title:
+        raise HTTPException(422, "Course title cannot be empty")
+    return title
 
 
 class QuestionIn(BaseModel):
@@ -56,27 +63,88 @@ def health():
 def create_course(course: CourseIn):
     with connect() as conn:
         return conn.execute(
-            "INSERT INTO courses (title) VALUES (%s) RETURNING id, title, level",
-            (course.title,),
+            "INSERT INTO courses (title, pdf_status, indexed_chunks) "
+            "VALUES (%s, 'not_indexed', 0) "
+            "RETURNING id, title, level, pdf_status, indexed_chunks",
+            (normalize_course_title(course.title),),
         ).fetchone()
+
+
+@app.put("/courses/{course_id}", dependencies=[Depends(teacher_only)])
+def update_course(course_id: int, course: CourseIn):
+    with connect() as conn:
+        row = conn.execute(
+            "UPDATE courses SET title = %s WHERE id = %s "
+            "RETURNING id, title, level, pdf_status, indexed_chunks",
+            (normalize_course_title(course.title), course_id),
+        ).fetchone()
+    if not row:
+        raise HTTPException(404, "Course not found")
+    return row
+
+
+@app.delete("/courses/{course_id}", dependencies=[Depends(teacher_only)])
+def delete_course(course_id: int):
+    with connect() as conn:
+        course = conn.execute(
+            "SELECT id FROM courses WHERE id = %s FOR UPDATE", (course_id,)
+        ).fetchone()
+        if not course:
+            raise HTTPException(404, "Course not found")
+        if conn.execute(
+            "SELECT 1 FROM messages WHERE course_id = %s LIMIT 1", (course_id,)
+        ).fetchone():
+            raise HTTPException(409, "Cannot delete a course with student messages")
+        if conn.execute(
+            "SELECT pdf_status FROM courses WHERE id = %s", (course_id,)
+        ).fetchone()["pdf_status"] == "indexing":
+            raise HTTPException(409, "Cannot delete a course while its PDF is indexing")
+        delete_course_index(course_id)
+        conn.execute("DELETE FROM courses WHERE id = %s", (course_id,))
+    return {"id": course_id}
 
 
 @app.get("/courses", dependencies=[Depends(current_user)])
 def list_courses():
     with connect() as conn:
-        return conn.execute("SELECT id, title, level FROM courses ORDER BY id").fetchall()
+        return conn.execute(
+            "SELECT id, title, level, pdf_status, indexed_chunks FROM courses ORDER BY id"
+        ).fetchall()
 
 
 @app.post("/courses/{course_id}/pdf", dependencies=[Depends(teacher_only)])
 def upload_pdf(course_id: int, file: UploadFile):
     with connect() as conn:
-        if not conn.execute("SELECT 1 FROM courses WHERE id = %s", (course_id,)).fetchone():
+        course = conn.execute(
+            "SELECT pdf_status FROM courses WHERE id = %s FOR UPDATE", (course_id,)
+        ).fetchone()
+        if not course:
             raise HTTPException(404, "Course not found")
-    chunks = read_pdf_chunks(file.file)
-    if not chunks:
-        raise HTTPException(400, "No text found in this PDF")
-    index_chunks(course_id, chunks)
-    return {"chunks": len(chunks)}
+        if course["pdf_status"] == "indexing":
+            raise HTTPException(409, "A PDF is already being indexed for this course")
+        conn.execute(
+            "UPDATE courses SET pdf_status = 'indexing' WHERE id = %s", (course_id,)
+        )
+    try:
+        chunks = read_pdf_chunks(file.file)
+        if not chunks:
+            raise HTTPException(400, "No text found in this PDF")
+        index_chunks(course_id, chunks)
+    except Exception:
+        with connect() as conn:
+            conn.execute(
+                "UPDATE courses SET pdf_status = 'failed' WHERE id = %s", (course_id,)
+            )
+        raise
+    with connect() as conn:
+        course = conn.execute(
+            "UPDATE courses SET pdf_status = 'indexed', indexed_chunks = %s "
+            "WHERE id = %s RETURNING id",
+            (len(chunks), course_id),
+        ).fetchone()
+    if not course:
+        raise HTTPException(404, "Course not found")
+    return {"chunks": len(chunks), "pdf_status": "indexed"}
 
 
 @app.post("/courses/{course_id}/level", dependencies=[Depends(teacher_only)])

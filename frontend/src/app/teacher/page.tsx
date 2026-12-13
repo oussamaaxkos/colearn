@@ -2,9 +2,26 @@
 
 import { useEffect, useState } from "react";
 import {
-  Course, createCourse, getCourses, getMessages, getNotifications,
-  Message, replyToMessage, sendHint, setLevel, uploadPdf,
+  Course, createCourse, deleteCourse, getCourses, getMessages, getNotifications,
+  Message, replyToMessage, sendHint, setLevel, updateCourse, uploadPdf,
 } from "@/lib/api";
+
+function pdfStatusLabel(course: Course) {
+  if (course.pdf_status === "indexed") {
+    return `Indexed - ${course.indexed_chunks ?? 0} chunks`;
+  }
+  if (course.pdf_status === "indexing") return "Indexing";
+  if (course.pdf_status === "failed") {
+    if (course.indexed_chunks === null) {
+      return "Replacement failed - previous index status unknown";
+    }
+    return course.indexed_chunks > 0
+      ? `Replacement failed - previous index retained (${course.indexed_chunks} chunks)`
+      : "Indexing failed - no index available";
+  }
+  if (course.pdf_status === "unknown") return "Existing index status unknown";
+  return "No PDF indexed";
+}
 
 export default function TeacherPage() {
   const [courses, setCourses] = useState<Course[]>([]);
@@ -12,6 +29,7 @@ export default function TeacherPage() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [status, setStatus] = useState("");
   const [pending, setPending] = useState<Record<number, number>>({});
+  const [uploading, setUploading] = useState(false);
 
   const showError = (e: Error) => setStatus(e.message);
 
@@ -19,18 +37,20 @@ export default function TeacherPage() {
     getCourses().then(setCourses).catch(showError);
   }, []);
 
+  const selectedId = selected?.id;
+
   // refresh the counters and the open course every 5 seconds
   useEffect(() => {
     const refresh = () => {
       getNotifications()
         .then((list) => setPending(Object.fromEntries(list.map((n) => [n.course_id, n.pending]))))
         .catch(showError);
-      if (selected) getMessages(selected.id).then(setMessages).catch(showError);
+      if (selectedId !== undefined) getMessages(selectedId).then(setMessages).catch(showError);
     };
     refresh();
     const timer = setInterval(refresh, 5000);
     return () => clearInterval(timer);
-  }, [selected?.id]);
+  }, [selectedId]);
 
   // runs an action and shows its error if it fails
   async function run(action: () => Promise<unknown>) {
@@ -45,9 +65,28 @@ export default function TeacherPage() {
   const reload = async (id: number) => setMessages(await getMessages(id));
 
   const addCourse = (form: FormData) => run(async () => {
-    const course = await createCourse(String(form.get("title")));
+    const course = await createCourse(String(form.get("title")).trim());
     setCourses((current) => [...current, course]);
   });
+
+  const renameCourse = (form: FormData) => run(async () => {
+    const title = String(form.get("title")).trim();
+    const updated = await updateCourse(selected!.id, title);
+    setSelected(updated);
+    setCourses((current) => current.map((course) => course.id === updated.id ? updated : course));
+  });
+
+  const removeCourse = () => {
+    if (!selected || !window.confirm(
+      "Delete this course? Courses with student questions cannot be deleted.",
+    )) return;
+    return run(async () => {
+      await deleteCourse(selected.id);
+      setCourses((current) => current.filter((course) => course.id !== selected.id));
+      setSelected(undefined);
+      setMessages([]);
+    });
+  };
 
   const open = (course: Course) => run(async () => {
     setSelected(course);
@@ -57,8 +96,39 @@ export default function TeacherPage() {
 
   const upload = (form: FormData) => run(async () => {
     setStatus("Indexing the PDF...");
-    const res = await uploadPdf(selected!.id, form.get("file") as File);
-    setStatus(`Done: ${res.chunks} chunks`);
+    const courseId = selected!.id;
+    const indexing = { ...selected!, pdf_status: "indexing" as const };
+    setSelected(indexing);
+    setCourses((current) => current.map((course) => course.id === courseId ? indexing : course));
+    setUploading(true);
+    try {
+      const res = await uploadPdf(courseId, form.get("file") as File);
+      const updated = {
+        ...indexing,
+        pdf_status: res.pdf_status,
+        indexed_chunks: res.chunks,
+      };
+      setSelected(updated);
+      setCourses((current) => current.map((course) => course.id === courseId ? updated : course));
+      setStatus(`PDF indexed: ${res.chunks} chunks`);
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      try {
+        const refreshed = await getCourses();
+        setCourses(refreshed);
+        setSelected(refreshed.find((course) => course.id === courseId));
+      } catch (refreshError) {
+        const refreshMessage = refreshError instanceof Error
+          ? refreshError.message
+          : String(refreshError);
+        throw new Error(
+          `${errorMessage}; could not refresh course status: ${refreshMessage}`,
+        );
+      }
+      throw error;
+    } finally {
+      setUploading(false);
+    }
   });
 
   const changeLevel = (level: number) => run(async () => {
@@ -90,7 +160,7 @@ export default function TeacherPage() {
 
       <div className="mb-6 flex flex-wrap gap-2">
         {courses.map((c) => (
-          <button key={c.id} onClick={() => open(c)}
+          <button key={c.id} onClick={() => open(c)} disabled={uploading}
             className={`rounded border px-3 py-1 ${selected?.id === c.id ? "bg-blue-600 text-white" : ""}`}>
             {c.title}
             {pending[c.id] > 0 && (
@@ -104,9 +174,30 @@ export default function TeacherPage() {
 
       {selected && (
         <>
+          <section className="mb-4 rounded border p-3">
+            <p className="mb-2 text-sm">{pdfStatusLabel(selected)}</p>
+            <form action={renameCourse} className="flex gap-2">
+              <input
+                key={`${selected.id}-${selected.title}`}
+                name="title"
+                defaultValue={selected.title}
+                required
+                disabled={uploading}
+                className="flex-1 rounded border p-2"
+                aria-label="Course title"
+              />
+              <button disabled={uploading} className="rounded border px-3">Save title</button>
+            </form>
+            <button type="button" onClick={removeCourse} disabled={uploading}
+              className="mt-2 text-sm text-red-600 underline">
+              Delete course
+            </button>
+          </section>
+
           <form action={upload} className="mb-4 flex gap-2">
-            <input type="file" name="file" accept=".pdf" required className="flex-1 rounded border p-2" />
-            <button className="rounded border px-4">Upload PDF</button>
+            <input type="file" name="file" accept=".pdf" required disabled={uploading}
+              className="flex-1 rounded border p-2" />
+            <button disabled={uploading} className="rounded border px-4">Upload PDF</button>
           </form>
 
           <label className="mb-6 flex items-center gap-2">
