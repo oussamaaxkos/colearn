@@ -93,7 +93,7 @@ export type StudentDetail = {
 };
 
 // every request goes through here, with the login token
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function requestResponse(path: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
   const token = localStorage.getItem("token");
   if (token && !headers.has("Authorization")) headers.set("Authorization", `Bearer ${token}`);
@@ -110,6 +110,11 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
       : undefined;
     throw new Error(getErrorMessage(detail, res.status));
   }
+  return res;
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const res = await requestResponse(path, init);
   return res.json();
 }
 
@@ -207,10 +212,19 @@ export function uploadPdf(courseId: number, file: File) {
     { method: "POST", body },
   );
 }
+export async function getCoursePdf(courseId: number): Promise<Blob> {
+  const response = await requestResponse(`/courses/${courseId}/pdf`);
+  return response.blob();
+}
 
 // student
 export const askQuestion = (courseId: number, question: string) =>
   request<Answer>(`/courses/${courseId}/ask`, post({ question }));
+export const requestTeacherHelp = (courseId: number, question: string) =>
+  request<{ id: number; answer: string; needs_help: boolean }>(
+    `/courses/${courseId}/help`,
+    post({ question }),
+  );
 export const askTeacher = (messageId: number) =>
   request(`/messages/${messageId}/help`, { method: "POST" });
 export const getMyMessages = (courseId: number) =>

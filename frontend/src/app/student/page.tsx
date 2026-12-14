@@ -1,18 +1,56 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import dynamic from "next/dynamic";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import {
-  askQuestion, askTeacher, Course, getCourses, getMyMessages, joinSection, Message,
+  askQuestion,
+  askTeacher,
+  Course,
+  getCoursePdf,
+  getCourses,
+  getMyMessages,
+  joinSection,
+  Message,
+  requestTeacherHelp,
 } from "@/lib/api";
+
+const PdfReader = dynamic(() => import("./PdfReader"), {
+  ssr: false,
+  loading: () => <p className="p-6">Opening PDF reader...</p>,
+});
+
+function toError(error: unknown): Error {
+  return error instanceof Error ? error : new Error("The request could not be completed");
+}
 
 export default function StudentPage() {
   const [courses, setCourses] = useState<Course[]>([]);
   const [courseId, setCourseId] = useState(0);
-  const [items, setItems] = useState<Message[]>([]);
+  const [messageState, setMessageState] = useState<{
+    courseId: number;
+    items: Message[];
+  } | null>(null);
+  const [pdfDocument, setPdfDocument] = useState<{ courseId: number; url: string } | null>(null);
+  const [pdfError, setPdfError] = useState<{ courseId: number; message: string } | null>(null);
   const [status, setStatus] = useState("");
+  const [busy, setBusy] = useState(false);
+  const chatRef = useRef<HTMLElement>(null);
+  const pdfUrls = useRef(new Map<number, string>());
 
-  const showError = useCallback((e: Error) => setStatus(e.message), []);
-  const reload = () => getMyMessages(courseId).then(setItems);
+  const items = messageState?.courseId === courseId ? messageState.items : [];
+  const pdfUrl = pdfUrls.current.get(courseId)
+    ?? (pdfDocument?.courseId === courseId ? pdfDocument.url : null);
+  const currentPdfError = pdfError?.courseId === courseId ? pdfError.message : "";
+
+  const showError = useCallback((error: Error) => {
+    setStatus(error.message);
+    setBusy(false);
+  }, []);
+
+  const reload = async (targetCourseId = courseId) => {
+    const messages = await getMyMessages(targetCourseId);
+    setMessageState({ courseId: targetCourseId, items: messages });
+  };
 
   useEffect(() => {
     getCourses().then((list) => {
@@ -23,35 +61,119 @@ export default function StudentPage() {
 
   useEffect(() => {
     if (!courseId) return;
-    const refresh = () => getMyMessages(courseId).then(setItems).catch(showError);
+    let active = true;
+    const cachedUrl = pdfUrls.current.get(courseId);
+    if (cachedUrl) return () => {
+      active = false;
+    };
+    getCoursePdf(courseId)
+      .then((blob) => {
+        if (active) {
+          const url = URL.createObjectURL(blob);
+          pdfUrls.current.set(courseId, url);
+          setPdfDocument({ courseId, url });
+          setPdfError(null);
+        }
+      })
+      .catch((error: unknown) => {
+        if (active) setPdfError({ courseId, message: toError(error).message });
+      });
+    return () => {
+      active = false;
+    };
+  }, [courseId]);
+
+  useEffect(() => () => {
+    pdfUrls.current.forEach((url) => URL.revokeObjectURL(url));
+    pdfUrls.current.clear();
+  }, []);
+
+  useEffect(() => {
+    if (!courseId) return;
+    const refresh = () => {
+      getMyMessages(courseId)
+        .then((messages) => setMessageState({ courseId, items: messages }))
+        .catch(showError);
+    };
     refresh();
     const timer = setInterval(refresh, 5000);
     return () => clearInterval(timer);
   }, [courseId, showError]);
 
-  async function send(formData: FormData) {
+  async function send(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const formData = new FormData(form);
     const question = String(formData.get("question")).trim();
-    if (!courseId || !question) return;
+    const targetCourseId = courseId;
+    if (!targetCourseId || !question) return;
+    setBusy(true);
     setStatus("Thinking...");
     try {
-      await askQuestion(courseId, question);
-      await reload();
+      await askQuestion(targetCourseId, question);
+      await reload(targetCourseId);
+      form.reset();
       setStatus("");
-    } catch (e) {
-      showError(e as Error);
+    } catch (error) {
+      showError(toError(error));
+    } finally {
+      setBusy(false);
     }
   }
 
-  async function help(id: number) {
+  async function askAiAboutPassage(passage: string) {
+    if (!courseId) return;
+    const targetCourseId = courseId;
+    setBusy(true);
+    setStatus("Asking AI about the selected passage...");
+    chatRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
     try {
-      await askTeacher(id);
-      await reload();
-    } catch (e) {
-      showError(e as Error);
+      await askQuestion(
+        targetCourseId,
+        `Please explain this selected passage from the course PDF in simple terms:\n\n${passage}`,
+      );
+      await reload(targetCourseId);
+      setStatus("");
+    } catch (error) {
+      showError(toError(error));
+    } finally {
+      setBusy(false);
     }
   }
 
-  async function join(formData: FormData) {
+  async function askTeacherAboutPassage(passage: string) {
+    if (!courseId) return;
+    const targetCourseId = courseId;
+    setBusy(true);
+    setStatus("Sending the selected passage to your teacher...");
+    chatRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    try {
+      await requestTeacherHelp(
+        targetCourseId,
+        `I need help understanding this selected passage:\n\n${passage}`,
+      );
+      await reload(targetCourseId);
+      setStatus("Your teacher has been notified.");
+    } catch (error) {
+      showError(toError(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function help(messageId: number) {
+    try {
+      await askTeacher(messageId);
+      await reload();
+    } catch (error) {
+      showError(toError(error));
+    }
+  }
+
+  async function join(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const formData = new FormData(form);
     const code = String(formData.get("code")).trim();
     if (!code) return;
     setStatus("Joining section...");
@@ -60,52 +182,118 @@ export default function StudentPage() {
       const list = await getCourses();
       setCourses(list);
       if (list[0]) setCourseId(list[0].id);
+      form.reset();
       setStatus(`Joined ${section.major} / ${section.module} / ${section.section}.`);
-    } catch (e) {
-      showError(e as Error);
+    } catch (error) {
+      showError(toError(error));
     }
   }
 
   return (
-    <main className="mx-auto max-w-xl p-8">
-      <h1 className="text-2xl font-bold">Ask your tutor</h1>
-      <p className="mb-4 text-sm opacity-70">Your teacher can read your questions.</p>
+    <main className="mx-auto max-w-[1600px] p-4 md:p-6">
+      <h1 className="text-2xl font-bold">Course reader</h1>
+      <p className="mb-4 text-sm opacity-70">
+        Select a passage in the PDF to ask AI or request help from your teacher.
+      </p>
 
-      <form action={join} className="mb-4 flex gap-2">
-        <input name="code" placeholder="Class join code" required className="min-w-0 flex-1 rounded border p-2" />
-        <button className="rounded border px-3">Join class</button>
-      </form>
+      <div className="mb-4 grid gap-3 md:grid-cols-[minmax(0,1fr)_minmax(280px,auto)]">
+        <form onSubmit={join} className="flex gap-2">
+          <input
+            name="code"
+            placeholder="Class join code"
+            required
+            className="min-w-0 flex-1 rounded border p-2"
+          />
+          <button type="submit" className="rounded border px-3">Join class</button>
+        </form>
 
-      {courses.length > 0 ? (
-        <select value={courseId} onChange={(e) => setCourseId(Number(e.target.value))}
-          className="mb-4 w-full rounded border p-2">
-          {courses.map((course) => (
-            <option key={course.id} value={course.id}>
-              {course.major_name} / {course.module_name} / {course.title}
-            </option>
-          ))}
-        </select>
-      ) : <p className="mb-4 rounded border p-3">No courses are available yet. Join a class with your teacher's code.</p>}
+        {courses.length > 0 ? (
+          <select
+            value={courseId}
+            onChange={(event) => setCourseId(Number(event.target.value))}
+            aria-label="Course"
+            className="w-full rounded border p-2"
+          >
+            {courses.map((course) => (
+              <option key={course.id} value={course.id}>
+                {course.major_name} / {course.module_name} / {course.title}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <p className="rounded border p-2 text-sm">
+            No courses are available yet. Join a class with your teacher&apos;s code.
+          </p>
+        )}
+      </div>
 
-      {items.map((i) => (
-        <div key={i.id} className="mb-4 rounded border p-3">
-          <p className="font-semibold">{i.question}</p>
-          <p className="my-2 whitespace-pre-wrap">{i.answer}</p>
-          {i.teacher_reply && (
-            <p className="mb-2 rounded border border-green-500 p-2">Teacher: {i.teacher_reply}</p>
-          )}
-          <button onClick={() => help(i.id)} disabled={i.needs_help}
-            className="rounded border px-3 py-1 text-sm">
-            {i.needs_help ? "Teacher notified" : "I need my teacher"}
-          </button>
+      <p role="status" className="mb-3 min-h-6 text-sm">{status}</p>
+
+      {courseId > 0 && (
+        <div className="grid gap-4 xl:grid-cols-[minmax(0,1.3fr)_minmax(360px,0.7fr)]">
+          <section className="flex min-h-[65vh] flex-col gap-2">
+            <h2 className="font-semibold">Course PDF</h2>
+            {pdfUrl ? (
+              <PdfReader
+                fileUrl={pdfUrl}
+                busy={busy}
+                onAskAi={askAiAboutPassage}
+                onAskTeacher={askTeacherAboutPassage}
+              />
+            ) : (
+              <div className="flex min-h-[60vh] items-center justify-center rounded border p-6 text-center">
+                {currentPdfError || "Loading course PDF..."}
+              </div>
+            )}
+          </section>
+
+          <section ref={chatRef} className="flex min-h-[65vh] flex-col gap-2">
+            <h2 className="font-semibold">Conversation</h2>
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto rounded border p-3">
+              {items.length === 0 && (
+                <p className="text-sm opacity-70">
+                  Ask a question below, or select a passage in the PDF to get help.
+                </p>
+              )}
+              {items.map((item) => (
+                <article key={item.id} className="rounded border p-3">
+                  <p className="font-semibold">{item.question}</p>
+                  <p className="my-2 whitespace-pre-wrap">{item.answer}</p>
+                  {item.teacher_reply && (
+                    <p className="mb-2 rounded border border-green-500 p-2">
+                      Teacher: {item.teacher_reply}
+                    </p>
+                  )}
+                  {!item.needs_help && (
+                    <button
+                      type="button"
+                      onClick={() => help(item.id)}
+                      className="rounded border px-3 py-1 text-sm"
+                    >
+                      I need my teacher
+                    </button>
+                  )}
+                </article>
+              ))}
+            </div>
+            <form onSubmit={send} className="flex flex-col gap-2">
+              <textarea
+                name="question"
+                placeholder="Ask a question about this course"
+                required
+                className="min-h-20 rounded border p-2"
+              />
+              <button
+                type="submit"
+                disabled={busy}
+                className="rounded bg-blue-600 p-2 text-white disabled:opacity-50"
+              >
+                Ask AI
+              </button>
+            </form>
+          </section>
         </div>
-      ))}
-
-      <p className="mb-2">{status}</p>
-      {courseId > 0 && <form action={send} className="flex flex-col gap-2">
-        <textarea name="question" placeholder="Your question" required className="rounded border p-2" />
-        <button className="rounded bg-blue-600 p-2 text-white">Ask</button>
-      </form>}
+      )}
     </main>
   );
 }

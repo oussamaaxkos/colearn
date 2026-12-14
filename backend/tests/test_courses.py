@@ -1,8 +1,10 @@
+import asyncio
 import importlib
+from io import BytesIO
 
 import db
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, UploadFile
 
 
 @pytest.fixture(scope="module")
@@ -54,6 +56,10 @@ class FakeConnection:
             return FakeResult({
                 "id": 7,
             })
+        if query.startswith("UPDATE courses SET pdf_status = 'indexed'"):
+            return FakeResult({"id": 7})
+        if query.startswith("INSERT INTO messages"):
+            return FakeResult({"id": 88})
         if query.startswith("SELECT c.id, c.title, c.level"):
             return FakeResult({
                 "id": 7,
@@ -87,6 +93,7 @@ def test_delete_course_removes_graph_index_when_course_is_empty(main_module, mon
     deleted_indexes = []
     monkeypatch.setattr(main_module, "connect", lambda: connection)
     monkeypatch.setattr(main_module, "delete_course_index", deleted_indexes.append)
+    monkeypatch.setattr(main_module, "get_course_pdf_object_key", lambda course_id: None)
 
     assert main_module.delete_course(7, {"sub": "1"}) == {"id": 7}
     assert deleted_indexes == [7]
@@ -141,3 +148,140 @@ def test_course_with_messages_cannot_be_moved_to_another_module(main_module, mon
 
     assert error.value.status_code == 409
     assert not any(query.startswith("UPDATE courses") for query, _ in connection.queries)
+
+
+def test_pdf_upload_publishes_new_object_then_removes_old_one(main_module, monkeypatch):
+    connection = FakeConnection()
+    published = []
+    deleted = []
+    monkeypatch.setattr(main_module, "connect", lambda: connection)
+    monkeypatch.setattr(main_module, "read_pdf_chunks", lambda file: ["chunk"])
+    monkeypatch.setattr(main_module, "get_course_pdf_object_key", lambda course_id: "old.pdf")
+    monkeypatch.setattr(
+        main_module,
+        "store_course_pdf",
+        lambda course_id, file, length: "new.pdf",
+    )
+    monkeypatch.setattr(
+        main_module,
+        "index_chunks",
+        lambda course_id, chunks, key: published.append((course_id, chunks, key)),
+    )
+    monkeypatch.setattr(main_module, "delete_course_pdf", deleted.append)
+
+    result = main_module.upload_pdf(
+        7,
+        UploadFile(filename="course.pdf", file=BytesIO(b"%PDF-1.7")),
+        {"sub": "1"},
+    )
+
+    assert result == {"chunks": 1, "pdf_status": "indexed"}
+    assert published == [(7, ["chunk"], "new.pdf")]
+    assert deleted == ["old.pdf"]
+
+
+def test_failed_pdf_replacement_keeps_old_object(main_module, monkeypatch):
+    connection = FakeConnection()
+    deleted = []
+    monkeypatch.setattr(main_module, "connect", lambda: connection)
+    monkeypatch.setattr(main_module, "read_pdf_chunks", lambda file: ["chunk"])
+    monkeypatch.setattr(main_module, "get_course_pdf_object_key", lambda course_id: "old.pdf")
+    monkeypatch.setattr(main_module, "store_course_pdf", lambda *args: "new.pdf")
+
+    def fail_index(*args):
+        raise RuntimeError("index failed")
+
+    monkeypatch.setattr(main_module, "index_chunks", fail_index)
+    monkeypatch.setattr(main_module, "delete_course_pdf", deleted.append)
+
+    with pytest.raises(RuntimeError, match="index failed"):
+        main_module.upload_pdf(
+            7,
+            UploadFile(filename="course.pdf", file=BytesIO(b"%PDF-1.7")),
+            {"sub": "1"},
+        )
+
+    assert deleted == ["new.pdf"]
+    assert any("pdf_status = 'failed'" in query for query, _ in connection.queries)
+
+
+def test_student_pdf_route_streams_pdf_after_course_authorization(main_module, monkeypatch):
+    class FakePdfObject:
+        closed = False
+        released = False
+
+        def stream(self, _size):
+            yield b"%PDF-1.7 "
+            yield b"course"
+
+        def close(self):
+            self.closed = True
+
+        def release_conn(self):
+            self.released = True
+
+    connection = FakeConnection()
+    pdf_object = FakePdfObject()
+    access_checks = []
+    monkeypatch.setattr(main_module, "connect", lambda: connection)
+    monkeypatch.setattr(
+        main_module,
+        "require_student_course",
+        lambda conn, course_id, student_id: access_checks.append((course_id, student_id)),
+    )
+    monkeypatch.setattr(main_module, "get_course_pdf_object_key", lambda course_id: "courses/7/file.pdf")
+    monkeypatch.setattr(main_module, "get_course_pdf", lambda key: pdf_object)
+
+    response = main_module.get_pdf(7, {"sub": "9", "role": "student"})
+
+    async def read_body():
+        return b"".join([chunk async for chunk in response.body_iterator])
+
+    assert response.media_type == "application/pdf"
+    assert asyncio.run(read_body()) == b"%PDF-1.7 course"
+    assert access_checks == [(7, 9)]
+    assert pdf_object.closed and pdf_object.released
+
+
+def test_student_pdf_route_denies_unenrolled_student_before_storage_access(main_module, monkeypatch):
+    connection = FakeConnection()
+    monkeypatch.setattr(main_module, "connect", lambda: connection)
+
+    def deny_student(*args):
+        raise HTTPException(403, "Not enrolled")
+
+    def fail_if_storage_accessed(*args):
+        pytest.fail("PDF storage must not be accessed for an unauthorized student")
+
+    monkeypatch.setattr(main_module, "require_student_course", deny_student)
+    monkeypatch.setattr(main_module, "get_course_pdf_object_key", fail_if_storage_accessed)
+
+    with pytest.raises(HTTPException) as error:
+        main_module.get_pdf(7, {"sub": "9", "role": "student"})
+
+    assert error.value.status_code == 403
+
+
+def test_student_can_create_a_teacher_help_request_from_pdf_passage(main_module, monkeypatch):
+    connection = FakeConnection()
+    events = []
+    monkeypatch.setattr(main_module, "connect", lambda: connection)
+    monkeypatch.setattr(main_module, "log_event", lambda conn, kind, message_id, user: events.append(kind))
+
+    result = main_module.request_teacher_help(
+        7,
+        main_module.TeacherHelpIn(question="Help with this passage"),
+        {"sub": "9", "role": "student"},
+    )
+
+    inserted_message = next(
+        parameters for query, parameters in connection.queries
+        if query.startswith("INSERT INTO messages")
+    )
+    assert result == {
+        "id": 88,
+        "answer": main_module.WAITING,
+        "needs_help": True,
+    }
+    assert inserted_message[2] == "Help with this passage"
+    assert events == ["question", "help_request"]

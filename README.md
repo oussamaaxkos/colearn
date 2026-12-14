@@ -18,6 +18,8 @@
 - [x] Let administrators change an existing student's major, remove old-major section enrollments, and retain message/event records.
 - [x] Require first-login email verification and a password change before provisioned users can access their role-protected pages.
 - [x] Add administration account-provisioning screens and backend tests for provisioning and first-login authentication.
+- [x] Store original course PDFs in private local MinIO, serve them only to enrolled students and assigned teachers, and clean replaced/deleted files.
+- [x] Add a split student PDF reader and conversation panel with selectable passages for AI help or direct teacher help requests.
 
 ## Remaining
 
@@ -57,5 +59,6 @@
 
 ### Setup and rollout
 
+- [ ] Re-upload courses indexed before MinIO was added; those original PDF files were not retained.
 - [ ] Apply the account activation and email-verification migration in `script.sql`.
 - [ ] Set `ADMIN_EMAIL`, `ADMIN_PASSWORD`, and working SMTP settings in `backend/.env` before provisioning or activating accounts.

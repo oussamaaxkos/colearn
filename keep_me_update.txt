@@ -944,3 +944,37 @@ COMMIT;
 [README.md]: Recorded administrator major transfers and their retained-history behavior as completed work.
 
 [keep_me_update.txt]: Logged existing-student major reassignment changes and tests.
+
+[docker-compose.yml]: Added local MinIO with persistent storage, loopback-only service ports, and backend credentials from the ignored root environment file.
+
+[.env.example]: Documented placeholder local MinIO root credentials without including real secret values.
+
+[.env]: Added generated local MinIO credentials to the ignored root environment file without recording the values here.
+
+[backend/requirements.txt]: Added the MinIO Python client for private original-PDF storage.
+
+[backend/pdf_storage.py]: Added private bucket creation, unique per-course PDF objects, retrieval, removal, and explicit storage errors.
+
+[backend/rag.py]: Store the active MinIO PDF object key with the Neo4j course index and expose the key for authorized retrieval and cleanup.
+
+[backend/main.py]: Store original course PDFs, preserve the prior object/index on replacement failure, serve PDFs only after course authorization, and create teacher-help messages from selected passages.
+
+[backend/tests/test_pdf_storage.py]: Test private bucket creation, PDF object storage, retrieval, and deletion.
+
+[backend/tests/test_rag.py]: Verify the PDF object key is published with the replacement Neo4j chunks.
+
+[backend/tests/test_courses.py]: Test safe PDF replacement, failure cleanup, authorized streaming, unauthorized denial, and teacher-help request creation.
+
+[frontend/package.json]: Added React PDF for selectable browser-based course documents.
+
+[frontend/package-lock.json]: Locked React PDF and its PDF.js dependencies.
+
+[frontend/src/app/student/PdfReader.tsx]: Added selectable PDF text, responsive page rendering, and passage actions for AI and teacher assistance.
+
+[frontend/src/app/student/page.tsx]: Reworked the student workspace into a PDF-and-conversation layout with authenticated PDF loading and contextual passage requests.
+
+[frontend/src/lib/api.ts]: Added authenticated PDF blob retrieval and student-to-teacher passage-help requests.
+
+[README.md]: Recorded private PDF storage and the split student reading/help workflow as completed tasks.
+
+[keep_me_update.txt]: Logged the MinIO PDF storage, authorized API, selectable reader, teacher-help flow, configuration, and tests.

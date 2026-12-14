@@ -9,7 +9,7 @@ def read_pdf_chunks(file, size=400, overlap=50):
     text = "\n".join(p.extract_text() or "" for p in PdfReader(file).pages).strip()
     return [text[i:i + size] for i in range(0, len(text), size - overlap)]
 
-def index_chunks(course_id, chunks):
+def index_chunks(course_id, chunks, pdf_object_key=None):
     if not chunks:
         raise ValueError("Cannot index an empty list of PDF chunks")
 
@@ -29,6 +29,7 @@ def index_chunks(course_id, chunks):
         """)
         driver.execute_query("""
             MERGE (course:Course {id: $course_id})
+            SET course.pdfObjectKey = coalesce($pdf_object_key, course.pdfObjectKey)
             WITH course
             OPTIONAL MATCH (old:Chunk {courseId: $course_id})
             DETACH DELETE old
@@ -36,7 +37,18 @@ def index_chunks(course_id, chunks):
             UNWIND $rows AS row
             CREATE (course)-[:HAS_CHUNK]->(:Chunk {
                 courseId: $course_id, text: row.text, embedding: row.embedding})
-        """, course_id=course_id, rows=rows)
+        """, course_id=course_id, rows=rows, pdf_object_key=pdf_object_key)
+
+
+def get_course_pdf_object_key(course_id):
+    auth = ("neo4j", os.environ["NEO4J_PASSWORD"])
+    with GraphDatabase.driver("bolt://neo4j:7687", auth=auth) as driver:
+        records, _, _ = driver.execute_query(
+            "MATCH (course:Course {id: $course_id}) "
+            "RETURN course.pdfObjectKey AS object_key",
+            course_id=course_id,
+        )
+    return records[0]["object_key"] if records else None
 
 
 def delete_course_index(course_id):

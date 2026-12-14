@@ -1,9 +1,12 @@
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from fastapi.responses import StreamingResponse
+from neo4j.exceptions import Neo4jError
+from pydantic import BaseModel, Field
 
 from admin import ensure_admin_account, router as admin_router
 from agent import give_hint
@@ -17,9 +20,23 @@ from organizations import (
     require_teacher_module,
     router as organization_router,
 )
+from pdf_storage import (
+    PdfObjectNotFound,
+    PdfStorageError,
+    delete_course_pdf,
+    get_course_pdf,
+    store_course_pdf,
+)
 from policy import review_reason
-from rag import read_pdf_chunks, index_chunks, delete_course_index, search_chunks
+from rag import (
+    delete_course_index,
+    get_course_pdf_object_key,
+    index_chunks,
+    read_pdf_chunks,
+    search_chunks,
+)
 
+logger = logging.getLogger(__name__)
 WAITING = "Your teacher is checking this hint."
 
 init_db()
@@ -51,6 +68,10 @@ def normalize_course_title(title: str) -> str:
 
 class QuestionIn(BaseModel):
     question: str
+
+
+class TeacherHelpIn(BaseModel):
+    question: str = Field(min_length=1, max_length=4000)
 
 
 class ReplyIn(BaseModel):
@@ -125,6 +146,7 @@ def update_course(course_id: int, course: CourseIn, user=Depends(teacher_only)):
 
 @app.delete("/courses/{course_id}")
 def delete_course(course_id: int, user=Depends(teacher_only)):
+    pdf_object_key = None
     with connect() as conn:
         require_teacher_course(conn, course_id, int(user["sub"]))
         course = conn.execute(
@@ -140,8 +162,18 @@ def delete_course(course_id: int, user=Depends(teacher_only)):
             "SELECT pdf_status FROM courses WHERE id = %s", (course_id,)
         ).fetchone()["pdf_status"] == "indexing":
             raise HTTPException(409, "Cannot delete a course while its PDF is indexing")
+        pdf_object_key = get_course_pdf_object_key(course_id)
         delete_course_index(course_id)
         conn.execute("DELETE FROM courses WHERE id = %s", (course_id,))
+    if pdf_object_key:
+        try:
+            delete_course_pdf(pdf_object_key)
+        except PdfStorageError:
+            logger.warning(
+                "Could not remove the PDF object for deleted course %s",
+                course_id,
+                exc_info=True,
+            )
     return {"id": course_id}
 
 
@@ -190,12 +222,32 @@ def upload_pdf(course_id: int, file: UploadFile, user=Depends(teacher_only)):
         conn.execute(
             "UPDATE courses SET pdf_status = 'indexing' WHERE id = %s", (course_id,)
         )
+    pdf_object_key = None
+    old_pdf_object_key = None
+    index_published = False
     try:
+        file.file.seek(0, 2)
+        file_size = file.file.tell()
+        file.file.seek(0)
+        if file_size <= 0:
+            raise HTTPException(400, "The uploaded PDF is empty")
         chunks = read_pdf_chunks(file.file)
         if not chunks:
             raise HTTPException(400, "No text found in this PDF")
-        index_chunks(course_id, chunks)
+        old_pdf_object_key = get_course_pdf_object_key(course_id)
+        pdf_object_key = store_course_pdf(course_id, file.file, file_size)
+        index_chunks(course_id, chunks, pdf_object_key)
+        index_published = True
     except Exception:
+        if pdf_object_key and not index_published:
+            try:
+                delete_course_pdf(pdf_object_key)
+            except PdfStorageError:
+                logger.warning(
+                    "Could not remove an unindexed PDF object for course %s",
+                    course_id,
+                    exc_info=True,
+                )
         with connect() as conn:
             conn.execute(
                 "UPDATE courses SET pdf_status = 'failed' WHERE id = %s", (course_id,)
@@ -209,7 +261,57 @@ def upload_pdf(course_id: int, file: UploadFile, user=Depends(teacher_only)):
         ).fetchone()
     if not course:
         raise HTTPException(404, "Course not found")
+    if old_pdf_object_key:
+        try:
+            delete_course_pdf(old_pdf_object_key)
+        except PdfStorageError:
+            logger.warning(
+                "Could not remove the replaced PDF object for course %s",
+                course_id,
+                exc_info=True,
+            )
     return {"chunks": len(chunks), "pdf_status": "indexed"}
+
+
+@app.get("/courses/{course_id}/pdf")
+def get_pdf(course_id: int, user=Depends(current_user)):
+    with connect() as conn:
+        if user.get("role") == "student":
+            require_student(user)
+            require_student_course(conn, course_id, int(user["sub"]))
+        elif user.get("role") == "teacher":
+            require_teacher_course(conn, course_id, int(user["sub"]))
+        else:
+            raise HTTPException(403, "Students and assigned teachers only")
+
+    try:
+        object_key = get_course_pdf_object_key(course_id)
+    except Neo4jError as error:
+        raise HTTPException(503, "The course PDF index is unavailable") from error
+    if not object_key:
+        raise HTTPException(404, "No original PDF is stored for this course; ask the teacher to upload it again")
+    try:
+        pdf_object = get_course_pdf(object_key)
+    except PdfObjectNotFound as error:
+        raise HTTPException(404, "The stored PDF is missing; ask the teacher to upload it again") from error
+    except PdfStorageError as error:
+        raise HTTPException(503, "Course PDF storage is unavailable") from error
+
+    def stream_pdf():
+        try:
+            yield from pdf_object.stream(64 * 1024)
+        finally:
+            pdf_object.close()
+            pdf_object.release_conn()
+
+    return StreamingResponse(
+        stream_pdf(),
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'inline; filename="course-{course_id}.pdf"',
+            "Cache-Control": "private, no-store",
+        },
+    )
 
 
 @app.post("/courses/{course_id}/level")
@@ -266,6 +368,29 @@ def my_messages(course_id: int, user=Depends(current_user)):
             "WHERE course_id = %s AND user_id = %s ORDER BY created_at",
             (WAITING, course_id, int(user["sub"])),
         ).fetchall()
+
+
+@app.post("/courses/{course_id}/help")
+def request_teacher_help(
+    course_id: int,
+    data: TeacherHelpIn,
+    user=Depends(current_user),
+):
+    require_student(user)
+    question = data.question.strip()
+    if not question:
+        raise HTTPException(422, "Select a passage or enter a question for your teacher")
+    student_id = int(user["sub"])
+    with connect() as conn:
+        require_student_course(conn, course_id, student_id)
+        row = conn.execute(
+            "INSERT INTO messages (course_id, user_id, question, answer, approved, needs_help) "
+            "VALUES (%s, %s, %s, %s, TRUE, TRUE) RETURNING id",
+            (course_id, student_id, question, WAITING),
+        ).fetchone()
+        log_event(conn, "question", row["id"], user)
+        log_event(conn, "help_request", row["id"], user)
+    return {"id": row["id"], "answer": WAITING, "needs_help": True}
 
 
 @app.post("/messages/{message_id}/help")
