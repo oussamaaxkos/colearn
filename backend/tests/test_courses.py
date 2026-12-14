@@ -38,6 +38,12 @@ class FakeConnection:
 
     def execute(self, query, parameters=None):
         self.queries.append((query, parameters))
+        if query.startswith("SELECT id, module_id FROM courses"):
+            return FakeResult({"id": 7, "module_id": 3})
+        if query.startswith("SELECT c.id, c.module_id FROM courses"):
+            return FakeResult({"id": 7, "module_id": 3})
+        if query.startswith("SELECT m.id, m.major_id, major.owner_teacher_id"):
+            return FakeResult({"id": 3, "major_id": 2, "owner_teacher_id": 1})
         if query.startswith("SELECT id FROM courses"):
             return FakeResult({"id": 7} if self.exists else None)
         if query.startswith("SELECT 1 FROM messages"):
@@ -47,10 +53,18 @@ class FakeConnection:
         if query.startswith("UPDATE courses SET title"):
             return FakeResult({
                 "id": 7,
-                "title": parameters[0],
+            })
+        if query.startswith("SELECT c.id, c.title, c.level"):
+            return FakeResult({
+                "id": 7,
+                "title": "Algebra",
                 "level": 3,
                 "pdf_status": self.pdf_status,
                 "indexed_chunks": 0,
+                "module_id": 3,
+                "module_name": "Math",
+                "major_id": 2,
+                "major_name": "Science",
             })
         return FakeResult(None)
 
@@ -62,7 +76,7 @@ def test_delete_course_refuses_to_delete_student_history(main_module, monkeypatc
     monkeypatch.setattr(main_module, "delete_course_index", deleted_indexes.append)
 
     with pytest.raises(HTTPException) as error:
-        main_module.delete_course(7)
+        main_module.delete_course(7, {"sub": "1"})
 
     assert error.value.status_code == 409
     assert deleted_indexes == []
@@ -74,7 +88,7 @@ def test_delete_course_removes_graph_index_when_course_is_empty(main_module, mon
     monkeypatch.setattr(main_module, "connect", lambda: connection)
     monkeypatch.setattr(main_module, "delete_course_index", deleted_indexes.append)
 
-    assert main_module.delete_course(7) == {"id": 7}
+    assert main_module.delete_course(7, {"sub": "1"}) == {"id": 7}
     assert deleted_indexes == [7]
 
 
@@ -85,7 +99,7 @@ def test_delete_course_is_blocked_while_pdf_is_indexing(main_module, monkeypatch
     monkeypatch.setattr(main_module, "delete_course_index", deleted_indexes.append)
 
     with pytest.raises(HTTPException) as error:
-        main_module.delete_course(7)
+        main_module.delete_course(7, {"sub": "1"})
 
     assert error.value.status_code == 409
     assert deleted_indexes == []
@@ -95,10 +109,12 @@ def test_update_course_trims_the_new_title(main_module, monkeypatch):
     connection = FakeConnection()
     monkeypatch.setattr(main_module, "connect", lambda: connection)
 
-    updated = main_module.update_course(7, main_module.CourseIn(title="  Algebra  "))
+    updated = main_module.update_course(
+        7, main_module.CourseIn(title="  Algebra  ", module_id=3), {"sub": "1"}
+    )
 
     assert updated["title"] == "Algebra"
-    assert connection.queries[0][1] == ("Algebra", 7)
+    assert ("Algebra", 3, 7) in [parameters for _, parameters in connection.queries]
 
 
 def test_update_course_rejects_a_blank_title(main_module, monkeypatch):
@@ -106,7 +122,22 @@ def test_update_course_rejects_a_blank_title(main_module, monkeypatch):
     monkeypatch.setattr(main_module, "connect", lambda: connection)
 
     with pytest.raises(HTTPException) as error:
-        main_module.update_course(7, main_module.CourseIn(title="  "))
+        main_module.update_course(
+            7, main_module.CourseIn(title="  ", module_id=3), {"sub": "1"}
+        )
 
     assert error.value.status_code == 422
     assert connection.queries == []
+
+
+def test_course_with_messages_cannot_be_moved_to_another_module(main_module, monkeypatch):
+    connection = FakeConnection(has_messages=True)
+    monkeypatch.setattr(main_module, "connect", lambda: connection)
+
+    with pytest.raises(HTTPException) as error:
+        main_module.update_course(
+            7, main_module.CourseIn(title="Algebra", module_id=4), {"sub": "1"}
+        )
+
+    assert error.value.status_code == 409
+    assert not any(query.startswith("UPDATE courses") for query, _ in connection.queries)

@@ -20,6 +20,7 @@ export default function DashboardPage() {
         <thead>
           <tr className="border-b">
             <th className="p-2">Student</th>
+            <th>Major / sections</th>
             <th>Status</th>
             <th>Questions</th>
             <th>Help requests</th>
@@ -31,11 +32,15 @@ export default function DashboardPage() {
               <td className="p-2">
                 <a href={`/teacher/students/${s.id}`} className="underline">{s.email}</a>
               </td>
+              <td>{[...s.majors, ...s.sections].join(" / ")}</td>
               <td className={s.status === "Needs help" ? "font-bold text-red-500" : ""}>{s.status}</td>
               <td>{s.questions}</td>
               <td>{s.help_requests}</td>
             </tr>
           ))}
+          {students.length === 0 && (
+            <tr><td colSpan={5} className="p-3 text-center">No students are enrolled in your sections.</td></tr>
+          )}
         </tbody>
       </table>
     </main>

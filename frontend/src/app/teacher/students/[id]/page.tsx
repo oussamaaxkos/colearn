@@ -18,6 +18,11 @@ function Detail() {
   return (
     <>
       <h1 className="my-4 text-2xl font-bold">{student.email}</h1>
+      <p className="mb-4 text-sm">
+        Major: {student.majors.join(", ") || "None"} | Modules: {student.modules.join(", ") || "None"}
+        {" | "}Sections: {student.sections.join(", ") || "None"}
+      </p>
+      {student.messages.length === 0 && <p>No course activity in your assigned sections yet.</p>}
       {student.messages.map((m) => (
         <div key={m.id} className="mb-4 rounded border p-3">
           <p className="text-sm opacity-70">{m.course}</p>

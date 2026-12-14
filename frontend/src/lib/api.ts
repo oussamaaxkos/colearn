@@ -6,6 +6,35 @@ export type Course = {
   level: number;
   pdf_status: "unknown" | "not_indexed" | "indexing" | "indexed" | "failed";
   indexed_chunks: number | null;
+  module_id: number;
+  module_name: string;
+  major_id: number;
+  major_name: string;
+};
+export type Major = {
+  id: number;
+  name: string;
+  owner_teacher_id: number;
+  is_owner: boolean;
+};
+export type Module = {
+  id: number;
+  major_id: number;
+  name: string;
+  is_owner: boolean;
+};
+export type Section = {
+  id: number;
+  module_id: number;
+  major_id: number;
+  name: string;
+  is_owner: boolean;
+};
+export type SectionRoster = {
+  section_id: number;
+  is_owner: boolean;
+  teachers: { id: number; email: string }[];
+  students: { id: number; email: string; enrolled_at: string }[];
 };
 export type Answer = { id: number; answer: string };
 export type Message = {
@@ -13,12 +42,16 @@ export type Message = {
   teacher_reply: string | null; email?: string | null; approved?: boolean;
 };
 export type Student = {
-  id: number; email: string; questions: number; help_requests: number; status: string;
+  id: number; email: string; majors: string[]; sections: string[];
+  questions: number; help_requests: number; status: string;
 };
 export type StudentDetail = {
   email: string;
+  majors: string[];
+  sections: string[];
+  modules: string[];
   messages: {
-    id: number; course: string; question: string; answer: string;
+    id: number; course: string; module: string; question: string; answer: string;
     ai_answer: string | null; teacher_reply: string | null;
     events: { kind: string; detail: string | null; created_at: string }[];
   }[];
@@ -51,11 +84,36 @@ const post = (body: object): RequestInit => ({
 export const auth = (path: "login" | "register", email: string, password: string) =>
   request<{ token: string; role: string }>(`/${path}`, post({ email, password }));
 
+// academic organization
+export const getMajors = () => request<Major[]>("/majors");
+export const createMajor = (name: string) => request<Major>("/majors", post({ name }));
+export const getModules = (majorId: number) => request<Module[]>(`/majors/${majorId}/modules`);
+export const createModule = (majorId: number, name: string) =>
+  request<Module>(`/majors/${majorId}/modules`, post({ name }));
+export const getSections = (moduleId: number) =>
+  request<Section[]>(`/modules/${moduleId}/sections`);
+export const createSection = (moduleId: number, name: string) =>
+  request<Section>(`/modules/${moduleId}/sections`, post({ name }));
+export const getSectionRoster = (sectionId: number) =>
+  request<SectionRoster>(`/sections/${sectionId}/roster`);
+export const assignSectionTeacher = (sectionId: number, email: string) =>
+  request(`/sections/${sectionId}/teachers`, post({ email }));
+export const assignSectionStudent = (sectionId: number, email: string) =>
+  request(`/sections/${sectionId}/students`, post({ email }));
+export const createJoinCode = (sectionId: number) =>
+  request<{ code: string; expires_at: string }>(`/sections/${sectionId}/join-code`, { method: "POST" });
+export const joinSection = (code: string) =>
+  request<{ id: number; section: string; module: string; major: string }>(
+    "/section-enrollments/join",
+    post({ code }),
+  );
+
 // courses
 export const getCourses = () => request<Course[]>("/courses");
-export const createCourse = (title: string) => request<Course>("/courses", post({ title }));
-export const updateCourse = (courseId: number, title: string) =>
-  request<Course>(`/courses/${courseId}`, { ...post({ title }), method: "PUT" });
+export const createCourse = (moduleId: number, title: string) =>
+  request<Course>("/courses", post({ title, module_id: moduleId }));
+export const updateCourse = (courseId: number, title: string, moduleId: number) =>
+  request<Course>(`/courses/${courseId}`, { ...post({ title, module_id: moduleId }), method: "PUT" });
 export const deleteCourse = (courseId: number) =>
   request<{ id: number }>(`/courses/${courseId}`, { method: "DELETE" });
 export const setLevel = (courseId: number, level: number) =>

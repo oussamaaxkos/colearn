@@ -8,6 +8,14 @@ from pydantic import BaseModel
 from agent import give_hint
 from auth import router as auth_router, current_user, teacher_only
 from db import connect, init_db, log_event
+from organizations import (
+    require_student,
+    require_student_course,
+    require_teacher_course,
+    require_teacher_message,
+    require_teacher_module,
+    router as organization_router,
+)
 from policy import review_reason
 from rag import read_pdf_chunks, index_chunks, delete_course_index, search_chunks
 
@@ -16,6 +24,7 @@ WAITING = "Your teacher is checking this hint."
 init_db()
 app = FastAPI()
 app.include_router(auth_router)
+app.include_router(organization_router)
 
 app.add_middleware(
     CORSMiddleware,
@@ -27,6 +36,7 @@ app.add_middleware(
 
 class CourseIn(BaseModel):
     title: str
+    module_id: int
 
 
 def normalize_course_title(title: str) -> str:
@@ -59,33 +69,61 @@ def health():
 
 # ---------- courses ----------
 
-@app.post("/courses", dependencies=[Depends(teacher_only)])
-def create_course(course: CourseIn):
+@app.post("/courses")
+def create_course(course: CourseIn, user=Depends(teacher_only)):
+    title = normalize_course_title(course.title)
     with connect() as conn:
+        require_teacher_module(conn, course.module_id, int(user["sub"]))
+        row = conn.execute(
+            "INSERT INTO courses (title, module_id, pdf_status, indexed_chunks) "
+            "VALUES (%s, %s, 'not_indexed', 0) RETURNING id",
+            (title, course.module_id),
+        ).fetchone()
         return conn.execute(
-            "INSERT INTO courses (title, pdf_status, indexed_chunks) "
-            "VALUES (%s, 'not_indexed', 0) "
-            "RETURNING id, title, level, pdf_status, indexed_chunks",
-            (normalize_course_title(course.title),),
+            "SELECT c.id, c.title, c.level, c.pdf_status, c.indexed_chunks, c.module_id, "
+            "m.name AS module_name, major.id AS major_id, major.name AS major_name "
+            "FROM courses c JOIN modules m ON m.id = c.module_id "
+            "JOIN majors major ON major.id = m.major_id WHERE c.id = %s",
+            (row["id"],),
         ).fetchone()
 
 
-@app.put("/courses/{course_id}", dependencies=[Depends(teacher_only)])
-def update_course(course_id: int, course: CourseIn):
+@app.put("/courses/{course_id}")
+def update_course(course_id: int, course: CourseIn, user=Depends(teacher_only)):
+    title = normalize_course_title(course.title)
     with connect() as conn:
+        locked_course = conn.execute(
+            "SELECT id, module_id FROM courses WHERE id = %s FOR UPDATE", (course_id,)
+        ).fetchone()
+        if not locked_course:
+            raise HTTPException(404, "Course not found")
+        require_teacher_course(conn, course_id, int(user["sub"]))
+        require_teacher_module(conn, course.module_id, int(user["sub"]))
+        if locked_course["module_id"] != course.module_id and conn.execute(
+            "SELECT 1 FROM messages WHERE course_id = %s LIMIT 1", (course_id,)
+        ).fetchone():
+            raise HTTPException(409, "Cannot move a course with student messages")
         row = conn.execute(
-            "UPDATE courses SET title = %s WHERE id = %s "
-            "RETURNING id, title, level, pdf_status, indexed_chunks",
-            (normalize_course_title(course.title), course_id),
+            "UPDATE courses SET title = %s, module_id = %s WHERE id = %s "
+            "RETURNING id",
+            (title, course.module_id, course_id),
         ).fetchone()
     if not row:
         raise HTTPException(404, "Course not found")
-    return row
-
-
-@app.delete("/courses/{course_id}", dependencies=[Depends(teacher_only)])
-def delete_course(course_id: int):
     with connect() as conn:
+        return conn.execute(
+            "SELECT c.id, c.title, c.level, c.pdf_status, c.indexed_chunks, c.module_id, "
+            "m.name AS module_name, major.id AS major_id, major.name AS major_name "
+            "FROM courses c JOIN modules m ON m.id = c.module_id "
+            "JOIN majors major ON major.id = m.major_id WHERE c.id = %s",
+            (row["id"],),
+        ).fetchone()
+
+
+@app.delete("/courses/{course_id}")
+def delete_course(course_id: int, user=Depends(teacher_only)):
+    with connect() as conn:
+        require_teacher_course(conn, course_id, int(user["sub"]))
         course = conn.execute(
             "SELECT id FROM courses WHERE id = %s FOR UPDATE", (course_id,)
         ).fetchone()
@@ -104,17 +142,41 @@ def delete_course(course_id: int):
     return {"id": course_id}
 
 
-@app.get("/courses", dependencies=[Depends(current_user)])
-def list_courses():
+@app.get("/courses")
+def list_courses(user=Depends(current_user)):
+    user_id = int(user["sub"])
     with connect() as conn:
+        if user.get("role") == "teacher":
+            return conn.execute(
+                "SELECT DISTINCT c.id, c.title, c.level, c.pdf_status, c.indexed_chunks, "
+                "c.module_id, m.name AS module_name, major.id AS major_id, "
+                "major.name AS major_name FROM courses c "
+                "JOIN modules m ON m.id = c.module_id "
+                "JOIN majors major ON major.id = m.major_id "
+                "WHERE major.owner_teacher_id = %s OR EXISTS ("
+                "SELECT 1 FROM sections s JOIN section_teachers st ON st.section_id = s.id "
+                "WHERE s.module_id = c.module_id AND st.teacher_id = %s) "
+                "ORDER BY major_name, module_name, title",
+                (user_id, user_id),
+            ).fetchall()
+        require_student(user)
         return conn.execute(
-            "SELECT id, title, level, pdf_status, indexed_chunks FROM courses ORDER BY id"
+            "SELECT DISTINCT c.id, c.title, c.level, c.pdf_status, c.indexed_chunks, "
+            "c.module_id, m.name AS module_name, major.id AS major_id, "
+            "major.name AS major_name FROM courses c "
+            "JOIN modules m ON m.id = c.module_id "
+            "JOIN majors major ON major.id = m.major_id "
+            "JOIN sections s ON s.module_id = m.id "
+            "JOIN section_students ss ON ss.section_id = s.id "
+            "WHERE ss.student_id = %s ORDER BY major_name, module_name, title",
+            (user_id,),
         ).fetchall()
 
 
-@app.post("/courses/{course_id}/pdf", dependencies=[Depends(teacher_only)])
-def upload_pdf(course_id: int, file: UploadFile):
+@app.post("/courses/{course_id}/pdf")
+def upload_pdf(course_id: int, file: UploadFile, user=Depends(teacher_only)):
     with connect() as conn:
+        require_teacher_course(conn, course_id, int(user["sub"]))
         course = conn.execute(
             "SELECT pdf_status FROM courses WHERE id = %s FOR UPDATE", (course_id,)
         ).fetchone()
@@ -147,9 +209,10 @@ def upload_pdf(course_id: int, file: UploadFile):
     return {"chunks": len(chunks), "pdf_status": "indexed"}
 
 
-@app.post("/courses/{course_id}/level", dependencies=[Depends(teacher_only)])
-def set_level(course_id: int, data: LevelIn):
+@app.post("/courses/{course_id}/level")
+def set_level(course_id: int, data: LevelIn, user=Depends(teacher_only)):
     with connect() as conn:
+        require_teacher_course(conn, course_id, int(user["sub"]))
         conn.execute("UPDATE courses SET level = %s WHERE id = %s", (data.level, course_id))
     return {"level": data.level}
 
@@ -158,11 +221,14 @@ def set_level(course_id: int, data: LevelIn):
 
 @app.post("/courses/{course_id}/ask")
 def ask(course_id: int, data: QuestionIn, user=Depends(current_user)):
+    require_student(user)
+    student_id = int(user["sub"])
+    with connect() as conn:
+        require_student_course(conn, course_id, student_id)
     chunks = search_chunks(course_id, data.question)
     if not chunks:
         raise HTTPException(404, "No PDF indexed for this course")
     answer = give_hint(data.question, chunks)
-    student_id = int(user["sub"])
     with connect() as conn:
         course = conn.execute("SELECT level FROM courses WHERE id = %s", (course_id,)).fetchone()
         recent_help = conn.execute(
@@ -188,7 +254,9 @@ def ask(course_id: int, data: QuestionIn, user=Depends(current_user)):
 
 @app.get("/courses/{course_id}/my-messages")
 def my_messages(course_id: int, user=Depends(current_user)):
+    require_student(user)
     with connect() as conn:
+        require_student_course(conn, course_id, int(user["sub"]))
         return conn.execute(
             "SELECT id, question, CASE WHEN approved THEN answer ELSE %s END AS answer, "
             "needs_help, teacher_reply FROM messages "
@@ -199,7 +267,15 @@ def my_messages(course_id: int, user=Depends(current_user)):
 
 @app.post("/messages/{message_id}/help")
 def ask_teacher(message_id: int, user=Depends(current_user)):
+    require_student(user)
     with connect() as conn:
+        message = conn.execute(
+            "SELECT course_id FROM messages WHERE id = %s AND user_id = %s",
+            (message_id, int(user["sub"])),
+        ).fetchone()
+        if not message:
+            raise HTTPException(404, "Message not found")
+        require_student_course(conn, message["course_id"], int(user["sub"]))
         row = conn.execute(
             "UPDATE messages SET needs_help = TRUE WHERE id = %s AND user_id = %s "
             "RETURNING id, needs_help",
@@ -214,19 +290,26 @@ def ask_teacher(message_id: int, user=Depends(current_user)):
 
 # ---------- teacher ----------
 
-@app.get("/courses/{course_id}/messages", dependencies=[Depends(teacher_only)])
-def list_messages(course_id: int):
+@app.get("/courses/{course_id}/messages")
+def list_messages(course_id: int, user=Depends(teacher_only)):
     with connect() as conn:
+        require_teacher_course(conn, course_id, int(user["sub"]))
         return conn.execute(
             "SELECT m.*, u.email FROM messages m LEFT JOIN users u ON u.id = m.user_id "
-            "WHERE m.course_id = %s ORDER BY m.needs_help DESC, m.created_at DESC",
-            (course_id,),
+            "WHERE m.course_id = %s AND EXISTS ("
+            "SELECT 1 FROM courses c JOIN sections s ON s.module_id = c.module_id "
+            "JOIN section_teachers st ON st.section_id = s.id "
+            "JOIN section_students ss ON ss.section_id = s.id "
+            "WHERE c.id = m.course_id AND st.teacher_id = %s AND ss.student_id = m.user_id) "
+            "ORDER BY m.needs_help DESC, m.created_at DESC",
+            (course_id, int(user["sub"])),
         ).fetchall()
 
 
 @app.post("/messages/{message_id}/reply")
 def reply(message_id: int, data: ReplyIn, user=Depends(teacher_only)):
     with connect() as conn:
+        require_teacher_message(conn, message_id, int(user["sub"]))
         row = conn.execute(
             "UPDATE messages SET teacher_reply = %s, needs_help = FALSE "
             "WHERE id = %s RETURNING id, teacher_reply",
@@ -242,6 +325,7 @@ def reply(message_id: int, data: ReplyIn, user=Depends(teacher_only)):
 @app.post("/messages/{message_id}/hint")
 def send_hint(message_id: int, data: HintIn, user=Depends(teacher_only)):
     with connect() as conn:
+        require_teacher_message(conn, message_id, int(user["sub"]))
         row = conn.execute(
             "UPDATE messages SET "
             "ai_answer = CASE WHEN answer <> %s THEN COALESCE(ai_answer, answer) ELSE ai_answer END, "
@@ -255,24 +339,38 @@ def send_hint(message_id: int, data: HintIn, user=Depends(teacher_only)):
     return row
 
 
-@app.get("/notifications", dependencies=[Depends(teacher_only)])
-def notifications():
+@app.get("/notifications")
+def notifications(user=Depends(teacher_only)):
     with connect() as conn:
         return conn.execute(
-            "SELECT course_id, COUNT(*) AS pending FROM messages "
-            "WHERE needs_help OR NOT approved GROUP BY course_id"
+            "SELECT m.course_id, COUNT(*) AS pending FROM messages m "
+            "JOIN courses c ON c.id = m.course_id "
+            "WHERE (m.needs_help OR NOT m.approved) AND EXISTS ("
+            "SELECT 1 FROM sections s "
+            "JOIN section_teachers st ON st.section_id = s.id "
+            "JOIN section_students ss ON ss.section_id = s.id "
+            "WHERE s.module_id = c.module_id AND st.teacher_id = %s "
+            "AND ss.student_id = m.user_id) "
+            "GROUP BY m.course_id",
+            (int(user["sub"]),),
         ).fetchall()
 
 
-@app.get("/courses/{course_id}/events", dependencies=[Depends(teacher_only)])
-def list_events(course_id: int):
+@app.get("/courses/{course_id}/events")
+def list_events(course_id: int, user=Depends(teacher_only)):
     with connect() as conn:
+        require_teacher_course(conn, course_id, int(user["sub"]))
         return conn.execute(
             "SELECT e.kind, e.detail, e.message_id, u.email, e.created_at FROM events e "
             "JOIN messages m ON m.id = e.message_id "
             "JOIN users u ON u.id = e.actor_id "
-            "WHERE m.course_id = %s ORDER BY e.id",
-            (course_id,),
+            "WHERE m.course_id = %s AND EXISTS ("
+            "SELECT 1 FROM courses c JOIN sections s ON s.module_id = c.module_id "
+            "JOIN section_teachers st ON st.section_id = s.id "
+            "JOIN section_students ss ON ss.section_id = s.id "
+            "WHERE c.id = m.course_id AND st.teacher_id = %s AND ss.student_id = m.user_id) "
+            "ORDER BY e.id",
+            (course_id, int(user["sub"])),
         ).fetchall()
 
 
@@ -291,43 +389,75 @@ def status_of(s):
     return "Active"
 
 
-@app.get("/students", dependencies=[Depends(teacher_only)])
-def list_students():
+@app.get("/students")
+def list_students(user=Depends(teacher_only)):
     with connect() as conn:
         rows = conn.execute("""
             SELECT u.id, u.email,
+                   array_agg(DISTINCT major.name ORDER BY major.name) AS majors,
+                   array_agg(DISTINCT s.name ORDER BY s.name) AS sections,
                    COUNT(DISTINCT m.id) AS questions,
                    COUNT(DISTINCT m.id) FILTER (WHERE m.needs_help) AS open_help,
                    COUNT(DISTINCT e.id) AS help_requests,
                    MAX(m.created_at) AS last_activity
             FROM users u
-            LEFT JOIN messages m ON m.user_id = u.id
+            JOIN section_students ss ON ss.student_id = u.id
+            JOIN sections s ON s.id = ss.section_id
+            JOIN section_teachers st ON st.section_id = s.id
+            JOIN majors major ON major.id = s.major_id
+            LEFT JOIN messages m ON m.user_id = u.id AND EXISTS (
+                SELECT 1 FROM courses c
+                WHERE c.id = m.course_id AND c.module_id = s.module_id
+            )
             LEFT JOIN events e ON e.message_id = m.id AND e.kind = 'help_request'
-            WHERE u.role = 'student'
+            WHERE u.role = 'student' AND st.teacher_id = %s
             GROUP BY u.id, u.email
             ORDER BY open_help DESC, last_activity DESC NULLS LAST
-        """).fetchall()
+        """, (int(user["sub"]),)).fetchall()
     return [{**r, "status": status_of(r)} for r in rows]
 
 
-@app.get("/students/{student_id}", dependencies=[Depends(teacher_only)])
-def student_detail(student_id: int):
+@app.get("/students/{student_id}")
+def student_detail(student_id: int, user=Depends(teacher_only)):
     with connect() as conn:
         student = conn.execute(
-            "SELECT email FROM users WHERE id = %s AND role = 'student'", (student_id,)
+            "SELECT u.email, array_agg(DISTINCT major.name ORDER BY major.name) AS majors, "
+            "array_agg(DISTINCT s.name ORDER BY s.name) AS sections, "
+            "array_agg(DISTINCT mod.name ORDER BY mod.name) AS modules "
+            "FROM users u JOIN section_students ss ON ss.student_id = u.id "
+            "JOIN sections s ON s.id = ss.section_id "
+            "JOIN section_teachers st ON st.section_id = s.id "
+            "JOIN majors major ON major.id = s.major_id "
+            "JOIN modules mod ON mod.id = s.module_id "
+            "WHERE u.id = %s AND u.role = 'student' AND st.teacher_id = %s "
+            "GROUP BY u.id, u.email",
+            (student_id, int(user["sub"])),
         ).fetchone()
         if not student:
             raise HTTPException(404, "Student not found")
         messages = conn.execute(
-            "SELECT m.id, c.title AS course, m.question, m.answer, m.ai_answer, m.teacher_reply "
-            "FROM messages m JOIN courses c ON c.id = m.course_id "
-            "WHERE m.user_id = %s ORDER BY m.created_at DESC", (student_id,)
+            "SELECT m.id, c.title AS course, mod.name AS module, m.question, m.answer, "
+            "m.ai_answer, m.teacher_reply FROM messages m "
+            "JOIN courses c ON c.id = m.course_id "
+            "JOIN modules mod ON mod.id = c.module_id "
+            "WHERE m.user_id = %s AND EXISTS ("
+            "SELECT 1 FROM sections s JOIN section_teachers st ON st.section_id = s.id "
+            "JOIN section_students ss ON ss.section_id = s.id "
+            "WHERE s.module_id = c.module_id AND st.teacher_id = %s "
+            "AND ss.student_id = m.user_id) ORDER BY m.created_at DESC",
+            (student_id, int(user["sub"])),
         ).fetchall()
         events = conn.execute(
             "SELECT e.kind, e.detail, e.message_id, e.created_at FROM events e "
             "JOIN messages m ON m.id = e.message_id "
-            "WHERE m.user_id = %s ORDER BY e.id", (student_id,)
+            "JOIN courses c ON c.id = m.course_id "
+            "WHERE m.user_id = %s AND EXISTS ("
+            "SELECT 1 FROM sections s JOIN section_teachers st ON st.section_id = s.id "
+            "JOIN section_students ss ON ss.section_id = s.id "
+            "WHERE s.module_id = c.module_id AND st.teacher_id = %s "
+            "AND ss.student_id = m.user_id) ORDER BY e.id",
+            (student_id, int(user["sub"])),
         ).fetchall()
     for m in messages:
         m["events"] = [e for e in events if e["message_id"] == m["id"]]
-    return {"email": student["email"], "messages": messages}
+    return {**student, "messages": messages}

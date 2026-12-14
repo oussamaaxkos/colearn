@@ -8,6 +8,11 @@
 - [x] Add course rename and guarded deletion; preserve student history by refusing to delete courses with messages.
 - [x] Show PDF indexing status and chunk count; replace a course's Neo4j chunks safely and retain the prior index when indexing fails.
 - [x] Set up pytest and initial backend unit tests for policy, course management, and RAG indexing.
+- [x] Add the major → module → section database structure and place existing records in the Legacy hierarchy without deleting course or message history.
+- [x] Add teacher APIs to manage majors, modules, sections, instructors, and student rosters; students can enroll by expiring class code or teacher email assignment.
+- [x] Enforce one-major-per-student and restrict course, message, teacher-reply, event, and dashboard data to the student's enrolled sections and teachers assigned to those sections.
+- [x] Add teacher hierarchy and roster controls plus student class-code enrollment; prevent moving courses that already have student messages.
+- [x] Test one-major enrollment, same-major multi-section enrollment, invalid/expired codes, and teacher access denial for unassigned courses/messages.
 
 ## Remaining
 
