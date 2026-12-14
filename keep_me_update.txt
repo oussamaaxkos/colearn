@@ -978,3 +978,11 @@ COMMIT;
 [README.md]: Recorded private PDF storage and the split student reading/help workflow as completed tasks.
 
 [keep_me_update.txt]: Logged the MinIO PDF storage, authorized API, selectable reader, teacher-help flow, configuration, and tests.
+
+[docker-compose.yml]: Replaced the unavailable published MinIO image with a local image build from the official MinIO Go source.
+
+[minio/Dockerfile]: Added a multi-stage development image build using the official MinIO source and Go 1.24.
+
+[README.md]: Documented the source-built local MinIO image as completed setup work.
+
+[keep_me_update.txt]: Logged the local MinIO source-build workaround for the unavailable published image.

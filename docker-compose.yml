@@ -19,8 +19,10 @@ services:
       - models:/models
 
   minio:
-    image: minio/minio:latest
-    command: server /data --console-address ":9001"
+    image: colearn-minio:local
+    build:
+      context: ./minio
+      dockerfile: Dockerfile
     ports:
       - "127.0.0.1:9000:9000"
       - "127.0.0.1:9001:9001"
