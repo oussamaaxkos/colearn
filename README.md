@@ -13,6 +13,10 @@
 - [x] Enforce one-major-per-student and restrict course, message, teacher-reply, event, and dashboard data to the student's enrolled sections and teachers assigned to those sections.
 - [x] Add teacher hierarchy and roster controls plus student class-code enrollment; prevent moving courses that already have student messages.
 - [x] Test one-major enrollment, same-major multi-section enrollment, invalid/expired codes, and teacher access denial for unassigned courses/messages.
+- [x] Disable public registration and let administrators provision teacher and student accounts with temporary passwords and personal-email verification.
+- [x] Assign provisioned students to a major and let teachers bulk-enroll that major's students into a section while retaining individual assignment.
+- [x] Require first-login email verification and a password change before provisioned users can access their role-protected pages.
+- [x] Add administration account-provisioning screens and backend tests for provisioning and first-login authentication.
 
 ## Remaining
 
@@ -49,3 +53,8 @@
 - [ ] Define a document indexing strategy covering PDF validation, structure-aware chunking, page/source metadata, and re-indexing/version behavior.
 - [ ] Build a concept graph in Neo4j in addition to the existing vector index.
 - [ ] Add exercises that can measure student progress without AI assistance.
+
+### Setup and rollout
+
+- [ ] Apply the account activation and email-verification migration in `script.sql`.
+- [ ] Set `ADMIN_EMAIL`, `ADMIN_PASSWORD`, and working SMTP settings in `backend/.env` before provisioning or activating accounts.

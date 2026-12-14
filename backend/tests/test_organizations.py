@@ -17,9 +17,10 @@ class FakeResult:
 
 
 class FakeConnection:
-    def __init__(self, *, student_major=9, section_exists=True):
+    def __init__(self, *, student_major=9, section_exists=True, bulk_count=0):
         self.student_major = student_major
         self.section_exists = section_exists
+        self.bulk_count = bulk_count
         self.queries = []
 
     def __enter__(self):
@@ -33,6 +34,10 @@ class FakeConnection:
         if query.startswith("SELECT s.id, s.module_id, s.major_id, major.owner_teacher_id"):
             return FakeResult(
                 {"id": 20, "module_id": 3, "major_id": 9, "owner_teacher_id": 1}
+            )
+        if query.startswith("INSERT INTO section_students"):
+            return FakeResult(
+                rows=[{"student_id": student_id} for student_id in range(self.bulk_count)]
             )
         if query.startswith("SELECT id FROM users WHERE lower(email)"):
             return FakeResult({"id": 5})
@@ -76,6 +81,30 @@ def test_student_can_join_another_section_in_the_same_major(monkeypatch):
 
     assert result == {"section_id": 20, "student_id": 5}
     assert any(query.startswith("INSERT INTO section_students") for query, _ in connection.queries)
+
+
+def test_teacher_can_bulk_enroll_the_selected_majors_students(monkeypatch):
+    connection = FakeConnection(bulk_count=3)
+    monkeypatch.setattr(organizations, "connect", lambda: connection)
+
+    result = organizations.bulk_assign_section_students(
+        20, organizations.BulkEnrollmentIn(major_id=9), {"sub": "1"}
+    )
+
+    assert result == {"section_id": 20, "added": 3}
+
+
+def test_teacher_cannot_bulk_enroll_a_different_major(monkeypatch):
+    connection = FakeConnection(bulk_count=3)
+    monkeypatch.setattr(organizations, "connect", lambda: connection)
+
+    with pytest.raises(HTTPException) as error:
+        organizations.bulk_assign_section_students(
+            20, organizations.BulkEnrollmentIn(major_id=10), {"sub": "1"}
+        )
+
+    assert error.value.status_code == 409
+    assert not any(query.startswith("INSERT INTO section_students") for query, _ in connection.queries)
 
 
 def test_invalid_or_expired_join_code_is_rejected(monkeypatch):

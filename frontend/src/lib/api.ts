@@ -37,6 +37,15 @@ export type SectionRoster = {
   students: { id: number; email: string; enrolled_at: string }[];
 };
 export type Answer = { id: number; answer: string };
+export type AuthResult = {
+  token: string;
+  role: "student" | "teacher" | "admin";
+  must_change_password: boolean;
+} | {
+  requires_otp: true;
+  challenge: string;
+  delivery_address: string;
+};
 export type Message = {
   id: number; question: string; answer: string; needs_help: boolean;
   teacher_reply: string | null; email?: string | null; approved?: boolean;
@@ -61,7 +70,7 @@ export type StudentDetail = {
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   const token = localStorage.getItem("token");
-  if (token) headers.set("Authorization", `Bearer ${token}`);
+  if (token && !headers.has("Authorization")) headers.set("Authorization", `Bearer ${token}`);
   const res = await fetch(`${API}${path}`, { ...init, headers });
   if (!res.ok) {
     if (res.status === 401 && token) {
@@ -81,8 +90,18 @@ const post = (body: object): RequestInit => ({
   body: JSON.stringify(body),
 });
 
-export const auth = (path: "login" | "register", email: string, password: string) =>
-  request<{ token: string; role: string }>(`/${path}`, post({ email, password }));
+export const auth = (email: string, password: string) =>
+  request<AuthResult>("/login", post({ email, password }));
+export const verifyFirstLogin = (challenge: string, code: string) =>
+  request<Extract<AuthResult, { token: string }>>(
+    "/verify-first-login",
+    post({ challenge, code }),
+  );
+export const changeTemporaryPassword = (password: string, token: string) =>
+  request<Extract<AuthResult, { token: string }>>(
+    "/change-temporary-password",
+    { ...post({ password }), headers: { Authorization: `Bearer ${token}` } },
+  );
 
 // academic organization
 export const getMajors = () => request<Major[]>("/majors");
@@ -100,6 +119,11 @@ export const assignSectionTeacher = (sectionId: number, email: string) =>
   request(`/sections/${sectionId}/teachers`, post({ email }));
 export const assignSectionStudent = (sectionId: number, email: string) =>
   request(`/sections/${sectionId}/students`, post({ email }));
+export const enrollMajorInSection = (sectionId: number, majorId: number) =>
+  request<{ section_id: number; added: number }>(
+    `/sections/${sectionId}/students/bulk`,
+    post({ major_id: majorId }),
+  );
 export const createJoinCode = (sectionId: number) =>
   request<{ code: string; expires_at: string }>(`/sections/${sectionId}/join-code`, { method: "POST" });
 export const joinSection = (code: string) =>
@@ -107,6 +131,15 @@ export const joinSection = (code: string) =>
     "/section-enrollments/join",
     post({ code }),
   );
+export const getAdminMajors = () => request<{ id: number; name: string }[]>("/admin/majors");
+export const provisionAccounts = (
+  role: "student" | "teacher",
+  accounts: { email: string; personal_email: string }[],
+  majorId?: number,
+) => request<{
+  role: "student" | "teacher";
+  accounts: { email: string; temporary_password: string }[];
+}>("/admin/accounts", post({ role, accounts, ...(majorId ? { major_id: majorId } : {}) }));
 
 // courses
 export const getCourses = () => request<Course[]>("/courses");

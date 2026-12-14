@@ -5,6 +5,7 @@ from fastapi import Depends, FastAPI, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
+from admin import ensure_admin_account, router as admin_router
 from agent import give_hint
 from auth import router as auth_router, current_user, teacher_only
 from db import connect, init_db, log_event
@@ -22,8 +23,10 @@ from rag import read_pdf_chunks, index_chunks, delete_course_index, search_chunk
 WAITING = "Your teacher is checking this hint."
 
 init_db()
+ensure_admin_account()
 app = FastAPI()
 app.include_router(auth_router)
+app.include_router(admin_router)
 app.include_router(organization_router)
 
 app.add_middleware(

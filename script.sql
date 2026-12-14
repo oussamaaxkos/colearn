@@ -226,3 +226,22 @@ CREATE INDEX IF NOT EXISTS idx_messages_course_user
     ON public.messages (course_id, user_id);
 
 COMMIT;
+
+-- First-login email verification and administrator-provisioned accounts.
+BEGIN;
+
+ALTER TABLE public.users
+    ADD COLUMN IF NOT EXISTS personal_email TEXT,
+    ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE,
+    ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT TRUE,
+    ADD COLUMN IF NOT EXISTS email_otp_challenge_hash TEXT,
+    ADD COLUMN IF NOT EXISTS email_otp_hash TEXT,
+    ADD COLUMN IF NOT EXISTS email_otp_expires_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS email_otp_attempts INTEGER NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS email_otp_last_sent_at TIMESTAMPTZ;
+
+CREATE INDEX IF NOT EXISTS idx_users_email_otp_challenge
+    ON public.users (email_otp_challenge_hash)
+    WHERE email_otp_challenge_hash IS NOT NULL;
+
+COMMIT;

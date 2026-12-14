@@ -24,6 +24,10 @@ class JoinSectionIn(BaseModel):
     code: str = Field(min_length=12, max_length=128)
 
 
+class BulkEnrollmentIn(BaseModel):
+    major_id: int
+
+
 def clean_name(name: str) -> str:
     name = name.strip()
     if not name:
@@ -302,6 +306,27 @@ def assign_section_student(section_id: int, data: EmailIn, user=Depends(teacher_
             (student["id"], section["major_id"], section_id, teacher_id),
         )
     return {"section_id": section_id, "student_id": student["id"]}
+
+
+@router.post("/sections/{section_id}/students/bulk")
+def bulk_assign_section_students(
+    section_id: int,
+    data: BulkEnrollmentIn,
+    user=Depends(teacher_only),
+):
+    teacher_id = int(user["sub"])
+    with connect() as conn:
+        section = require_teacher_section(conn, section_id, teacher_id)
+        if data.major_id != section["major_id"]:
+            raise HTTPException(409, "Choose the major that owns this section")
+        rows = conn.execute(
+            "INSERT INTO section_students (student_id, major_id, section_id, enrolled_by) "
+            "SELECT membership.student_id, membership.major_id, %s, %s "
+            "FROM major_students membership WHERE membership.major_id = %s "
+            "ON CONFLICT (student_id, section_id) DO NOTHING RETURNING student_id",
+            (section_id, teacher_id, data.major_id),
+        ).fetchall()
+    return {"section_id": section_id, "added": len(rows)}
 
 
 @router.post("/sections/{section_id}/join-code")

@@ -8,7 +8,7 @@ export default function RequireRole({
   role,
   children,
 }: {
-  role: "student" | "teacher";
+  role: "student" | "teacher" | "admin";
   children: ReactNode;
 }) {
   const [allowed, setAllowed] = useState(false);
@@ -18,7 +18,7 @@ export default function RequireRole({
     if (!session) {
       window.location.replace("/login");
     } else if (session.role !== role) {
-      window.location.replace(session.role === "teacher" ? "/teacher" : "/student");
+      window.location.replace(`/${session.role}`);
     } else {
       setAllowed(true);
     }

@@ -880,3 +880,47 @@ COMMIT;
 [backend/main.py]: Allowed the 127.0.0.1 frontend origin in CORS because Docker publishes the app at that host and browser auth requests were rejected.
 
 [keep_me_update.txt]: Recorded the CORS fix for registration and login requests from 127.0.0.1:3000.
+
+[backend/auth.py]: Disabled public registration, added admin role support, first-login personal-email OTP verification, temporary-password restrictions, password changes, and role-aware token guards.
+
+[backend/admin.py]: Added environment-based administrator bootstrap and batch teacher/student provisioning with generated temporary passwords and major assignment.
+
+[backend/organizations.py]: Added teacher bulk enrollment of all students assigned to a section's major while preserving individual enrollment.
+
+[backend/main.py]: Registered the administrator routes and initialize the configured administrator account during backend startup.
+
+[script.sql]: Added idempotent user columns and an index for temporary-password state, personal email, and one-time verification challenges.
+
+[backend/.env.example]: Documented administrator bootstrap and SMTP configuration variables without including real credentials.
+
+[backend/.env]: Added empty administrator and SMTP configuration entries for local setup; fill these values before provisioning accounts and sending verification codes.
+
+[frontend/src/lib/api.ts]: Added typed login, first-login verification, temporary-password change, administrator provisioning, and bulk section-enrollment requests.
+
+[frontend/src/lib/auth.ts]: Added administrator role support to decoded client sessions.
+
+[frontend/src/components/RequireRole.tsx]: Added administrator role protection for the administration route tree.
+
+[frontend/src/app/page.tsx]: Routed authenticated administrators to the administration area.
+
+[frontend/src/app/login/page.tsx]: Replaced public registration with login, email verification, and forced temporary-password replacement flows.
+
+[frontend/src/app/admin/layout.tsx]: Added role-protected layout for the administrator area.
+
+[frontend/src/app/admin/page.tsx]: Added batch account creation UI with major assignment and one-time temporary-password display.
+
+[frontend/src/app/teacher/page.tsx]: Added a control to enroll all students from the selected major into the selected section.
+
+[backend/tests/test_auth.py]: Added focused tests for disabled registration, OTP delivery and verification, limited temporary tokens, and deterministic JWT-secret fixtures.
+
+[backend/tests/test_admin.py]: Added tests for provisioning, major assignment, transfer prevention, and duplicate-email validation.
+
+[backend/tests/test_organizations.py]: Added test coverage for bulk enrollment into a section.
+
+[README.md]: Recorded completed administrator provisioning and bulk enrollment tasks and left SQL/SMTP rollout as pending.
+
+[keep_me_update.txt]: Logged the administrator provisioning, first-login verification, bulk enrollment, UI, migration, and test changes.
+
+[backend/auth.py]: Reject reuse of a temporary-password token after the account has completed its required password change.
+
+[backend/tests/test_auth.py]: Added a regression test proving completed password activation prevents reuse of the temporary token.

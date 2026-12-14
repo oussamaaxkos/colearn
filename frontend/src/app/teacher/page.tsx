@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import {
   assignSectionStudent, assignSectionTeacher, Course, createCourse, createJoinCode,
   createMajor, createModule, createSection, deleteCourse, getCourses, getMajors,
-  getMessages, getModules, getNotifications, getSectionRoster, getSections,
+  enrollMajorInSection, getMessages, getModules, getNotifications, getSectionRoster, getSections,
   Major, Message, Module, replyToMessage, Section, SectionRoster, sendHint, setLevel,
   updateCourse, uploadPdf,
 } from "@/lib/api";
@@ -142,6 +142,13 @@ export default function TeacherPage() {
     await assignSectionStudent(selectedSectionId, String(form.get("email")).trim());
     await reloadRoster(selectedSectionId);
     setStatus("Student added to this section.");
+  });
+
+  const addMajorStudents = () => run(async () => {
+    if (!selectedSection) return;
+    const result = await enrollMajorInSection(selectedSection.id, selectedSection.major_id);
+    await reloadRoster(selectedSection.id);
+    setStatus(`Added ${result.added} students from this major to the section.`);
   });
 
   const addSectionTeacher = (form: FormData) => run(async () => {
@@ -316,6 +323,9 @@ export default function TeacherPage() {
               </button>
             </div>
             {joinCode && <p className="mb-2 break-all rounded bg-slate-100 p-2 font-mono">{joinCode}</p>}
+            <button type="button" onClick={addMajorStudents} className="mb-3 rounded border px-3 py-1">
+              Add all students assigned to {selectedMajor?.name ?? "this major"}
+            </button>
             <form action={addSectionStudent} className="mb-3 flex gap-2">
               <input name="email" type="email" placeholder="Student account email" required
                 className="flex-1 rounded border p-2" />

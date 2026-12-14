@@ -8,10 +8,8 @@ export default function Home() {
     const session = getAuthSession();
     if (!session) {
       window.location.replace("/login");
-    } else if (session.role === "teacher") {
-      window.location.replace("/teacher");
     } else {
-      window.location.replace("/student");
+      window.location.replace(`/${session.role}`);
     }
   }, []);
 

@@ -1,5 +1,5 @@
 export type AuthSession = {
-  role: "student" | "teacher";
+  role: "student" | "teacher" | "admin";
 };
 
 export function clearAuthSession() {
@@ -21,7 +21,7 @@ export function getAuthSession(): AuthSession | null {
       clearAuthSession();
       return null;
     }
-    if (payload.role !== "student" && payload.role !== "teacher") {
+    if (payload.role !== "student" && payload.role !== "teacher" && payload.role !== "admin") {
       clearAuthSession();
       return null;
     }
