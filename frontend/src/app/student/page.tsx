@@ -38,8 +38,7 @@ export default function StudentPage() {
   const pdfUrls = useRef(new Map<number, string>());
 
   const items = messageState?.courseId === courseId ? messageState.items : [];
-  const pdfUrl = pdfUrls.current.get(courseId)
-    ?? (pdfDocument?.courseId === courseId ? pdfDocument.url : null);
+  const pdfUrl = pdfDocument?.courseId === courseId ? pdfDocument.url : null;
   const currentPdfError = pdfError?.courseId === courseId ? pdfError.message : "";
 
   const showError = useCallback((error: Error) => {
@@ -63,9 +62,14 @@ export default function StudentPage() {
     if (!courseId) return;
     let active = true;
     const cachedUrl = pdfUrls.current.get(courseId);
-    if (cachedUrl) return () => {
-      active = false;
-    };
+    if (cachedUrl) {
+      Promise.resolve().then(() => {
+        if (active) setPdfDocument({ courseId, url: cachedUrl });
+      });
+      return () => {
+        active = false;
+      };
+    }
     getCoursePdf(courseId)
       .then((blob) => {
         if (active) {
