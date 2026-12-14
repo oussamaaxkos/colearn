@@ -876,3 +876,7 @@ COMMIT;
 [README.md]: Recorded the completed organization migration and application rollout tasks while keeping the README as a task checklist.
 
 [keep_me_update.txt]: Logged the organization APIs, scoped routes, UI, and tests added in this implementation step.
+
+[backend/main.py]: Allowed the 127.0.0.1 frontend origin in CORS because Docker publishes the app at that host and browser auth requests were rejected.
+
+[keep_me_update.txt]: Recorded the CORS fix for registration and login requests from 127.0.0.1:3000.
