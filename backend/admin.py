@@ -26,6 +26,10 @@ class ProvisionAccountsIn(BaseModel):
     accounts: list[AccountDetails] = Field(min_length=1, max_length=100)
 
 
+class ChangeStudentMajorIn(BaseModel):
+    major_id: int = Field(gt=0)
+
+
 def _email(value: str) -> str:
     value = value.strip().lower()
     if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", value):
@@ -70,6 +74,81 @@ def list_admin_majors(_user=Depends(admin_only)):
         return conn.execute(
             "SELECT id, name FROM majors ORDER BY name, id"
         ).fetchall()
+
+
+@router.get("/admin/students")
+def list_admin_students(_user=Depends(admin_only)):
+    with connect() as conn:
+        return conn.execute(
+            "SELECT u.id, u.email, membership.major_id, major.name AS major_name "
+            "FROM users u "
+            "LEFT JOIN major_students membership ON membership.student_id = u.id "
+            "LEFT JOIN majors major ON major.id = membership.major_id "
+            "WHERE u.role = 'student' ORDER BY lower(u.email), u.id"
+        ).fetchall()
+
+
+@router.put("/admin/students/{student_id}/major")
+def change_student_major(
+    student_id: int,
+    data: ChangeStudentMajorIn,
+    user=Depends(admin_only),
+):
+    with connect() as conn:
+        student = conn.execute(
+            "SELECT id, role FROM users WHERE id = %s FOR UPDATE",
+            (student_id,),
+        ).fetchone()
+        if not student:
+            raise HTTPException(404, "Student account not found")
+        if student["role"] != "student":
+            raise HTTPException(409, "Only student accounts can be assigned to a major")
+
+        major = conn.execute(
+            "SELECT id FROM majors WHERE id = %s",
+            (data.major_id,),
+        ).fetchone()
+        if not major:
+            raise HTTPException(404, "Major not found")
+
+        membership = conn.execute(
+            "SELECT major_id FROM major_students WHERE student_id = %s FOR UPDATE",
+            (student_id,),
+        ).fetchone()
+        previous_major_id = membership["major_id"] if membership else None
+        if previous_major_id == data.major_id:
+            return {
+                "student_id": student_id,
+                "major_id": data.major_id,
+                "previous_major_id": previous_major_id,
+                "changed": False,
+                "removed_section_enrollments": 0,
+            }
+
+        removed_sections = conn.execute(
+            "DELETE FROM section_students WHERE student_id = %s AND major_id <> %s "
+            "RETURNING section_id",
+            (student_id, data.major_id),
+        ).fetchall()
+        if membership:
+            conn.execute(
+                "UPDATE major_students SET major_id = %s, assigned_by = %s, assigned_at = now() "
+                "WHERE student_id = %s",
+                (data.major_id, int(user["sub"]), student_id),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO major_students (student_id, major_id, assigned_by) "
+                "VALUES (%s, %s, %s)",
+                (student_id, data.major_id, int(user["sub"])),
+            )
+    return {
+        "student_id": student_id,
+        "major_id": data.major_id,
+        "previous_major_id": previous_major_id,
+        "changed": True,
+        "removed_section_enrollments": len(removed_sections),
+    }
 
 
 @router.post("/admin/accounts")

@@ -924,3 +924,23 @@ COMMIT;
 [backend/auth.py]: Reject reuse of a temporary-password token after the account has completed its required password change.
 
 [backend/tests/test_auth.py]: Added a regression test proving completed password activation prevents reuse of the temporary token.
+
+[frontend/src/lib/api.ts]: Display FastAPI validation messages and field locations without exposing submitted values, so rejected password changes show actionable errors.
+
+[backend/.env]: Removed a malformed raw credential line that prevented Docker Compose from parsing the backend environment file.
+
+[frontend/src/lib/api.ts]: Preserved the JSON content-type header when sending the temporary-password change request with its authorization token.
+
+[frontend/src/app/admin/page.tsx]: Made the student-major selector always visible, added a major-list refresh action, and submit the role and major values directly from the form to avoid stale account-type state.
+
+[backend/admin.py]: Added administrator APIs to list existing student accounts and change a student's major while removing old-major section enrollments and preserving message/event records.
+
+[backend/tests/test_admin.py]: Added tests for listing students, major changes, old-section removal, assigning unassigned students, and rejecting teacher accounts.
+
+[frontend/src/lib/api.ts]: Added typed admin student-list and major-change requests.
+
+[frontend/src/app/admin/page.tsx]: Added an existing-student selector and major-change workflow with a confirmation and a refreshable student list.
+
+[README.md]: Recorded administrator major transfers and their retained-history behavior as completed work.
+
+[keep_me_update.txt]: Logged existing-student major reassignment changes and tests.

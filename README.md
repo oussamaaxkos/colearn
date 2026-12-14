@@ -15,6 +15,7 @@
 - [x] Test one-major enrollment, same-major multi-section enrollment, invalid/expired codes, and teacher access denial for unassigned courses/messages.
 - [x] Disable public registration and let administrators provision teacher and student accounts with temporary passwords and personal-email verification.
 - [x] Assign provisioned students to a major and let teachers bulk-enroll that major's students into a section while retaining individual assignment.
+- [x] Let administrators change an existing student's major, remove old-major section enrollments, and retain message/event records.
 - [x] Require first-login email verification and a password change before provisioned users can access their role-protected pages.
 - [x] Add administration account-provisioning screens and backend tests for provisioning and first-login authentication.
 

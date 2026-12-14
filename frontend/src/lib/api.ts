@@ -1,5 +1,25 @@
 const API = "http://localhost:8001";
 
+function getErrorMessage(detail: unknown, status: number): string {
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    const messages = detail.flatMap((issue: unknown) => {
+      if (typeof issue !== "object" || issue === null || !("msg" in issue)) return [];
+      const message = issue.msg;
+      if (typeof message !== "string") return [];
+      const locationParts: unknown[] =
+        "loc" in issue && Array.isArray(issue.loc) ? issue.loc : [];
+      const location = locationParts
+        .filter((part): part is string | number =>
+          typeof part === "string" || typeof part === "number")
+        .join(".");
+      return [location ? `${location}: ${message}` : message];
+    });
+    if (messages.length > 0) return messages.join("; ");
+  }
+  return `Request failed (${status})`;
+}
+
 export type Course = {
   id: number;
   title: string;
@@ -46,6 +66,12 @@ export type AuthResult = {
   challenge: string;
   delivery_address: string;
 };
+export type AdminStudent = {
+  id: number;
+  email: string;
+  major_id: number | null;
+  major_name: string | null;
+};
 export type Message = {
   id: number; question: string; answer: string; needs_help: boolean;
   teacher_reply: string | null; email?: string | null; approved?: boolean;
@@ -78,8 +104,11 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
       localStorage.removeItem("role");
       window.location.replace("/login");
     }
-    const data = await res.json().catch(() => null);
-    throw new Error(typeof data?.detail === "string" ? data.detail : `Request failed (${res.status})`);
+    const data: unknown = await res.json().catch(() => null);
+    const detail = typeof data === "object" && data !== null && "detail" in data
+      ? data.detail
+      : undefined;
+    throw new Error(getErrorMessage(detail, res.status));
   }
   return res.json();
 }
@@ -100,7 +129,13 @@ export const verifyFirstLogin = (challenge: string, code: string) =>
 export const changeTemporaryPassword = (password: string, token: string) =>
   request<Extract<AuthResult, { token: string }>>(
     "/change-temporary-password",
-    { ...post({ password }), headers: { Authorization: `Bearer ${token}` } },
+    {
+      ...post({ password }),
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+    },
   );
 
 // academic organization
@@ -132,6 +167,18 @@ export const joinSection = (code: string) =>
     post({ code }),
   );
 export const getAdminMajors = () => request<{ id: number; name: string }[]>("/admin/majors");
+export const getAdminStudents = () => request<AdminStudent[]>("/admin/students");
+export const changeStudentMajor = (studentId: number, majorId: number) =>
+  request<{
+    student_id: number;
+    major_id: number;
+    previous_major_id: number | null;
+    changed: boolean;
+    removed_section_enrollments: number;
+  }>(`/admin/students/${studentId}/major`, {
+    ...post({ major_id: majorId }),
+    method: "PUT",
+  });
 export const provisionAccounts = (
   role: "student" | "teacher",
   accounts: { email: string; personal_email: string }[],
