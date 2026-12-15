@@ -56,7 +56,12 @@ export type SectionRoster = {
   teachers: { id: number; email: string }[];
   students: { id: number; email: string; enrolled_at: string }[];
 };
-export type Answer = { id: number; answer: string };
+export type Answer = {
+  id: number;
+  answer: string;
+  suggest_teacher: boolean;
+  suggestion_reason: string;
+};
 export type AuthResult = {
   token: string;
   role: "student" | "teacher" | "admin";

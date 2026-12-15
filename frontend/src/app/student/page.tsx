@@ -34,6 +34,10 @@ export default function StudentPage() {
   const [pdfError, setPdfError] = useState<{ courseId: number; message: string } | null>(null);
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
+  const [teacherSuggestion, setTeacherSuggestion] = useState<{
+    messageId: number;
+    reason: string;
+  } | null>(null);
   const chatRef = useRef<HTMLElement>(null);
   const pdfUrls = useRef(new Map<number, string>());
 
@@ -114,7 +118,12 @@ export default function StudentPage() {
     setBusy(true);
     setStatus("Thinking...");
     try {
-      await askQuestion(targetCourseId, question);
+      const result = await askQuestion(targetCourseId, question);
+      setTeacherSuggestion(
+        result.suggest_teacher
+          ? { messageId: result.id, reason: result.suggestion_reason }
+          : null,
+      );
       await reload(targetCourseId);
       form.reset();
       setStatus("");
@@ -132,9 +141,14 @@ export default function StudentPage() {
     setStatus("Asking AI about the selected passage...");
     chatRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
     try {
-      await askQuestion(
+      const result = await askQuestion(
         targetCourseId,
         `Please explain this selected passage from the course PDF in simple terms:\n\n${passage}`,
+      );
+      setTeacherSuggestion(
+        result.suggest_teacher
+          ? { messageId: result.id, reason: result.suggestion_reason }
+          : null,
       );
       await reload(targetCourseId);
       setStatus("");
@@ -168,10 +182,31 @@ export default function StudentPage() {
   async function help(messageId: number) {
     try {
       await askTeacher(messageId);
+      setTeacherSuggestion(null);
       await reload();
     } catch (error) {
       showError(toError(error));
     }
+  }
+
+  async function approveTeacherSuggestion() {
+    if (!teacherSuggestion) return;
+    setBusy(true);
+    try {
+      await askTeacher(teacherSuggestion.messageId);
+      setTeacherSuggestion(null);
+      await reload();
+      setStatus("Your teacher has been notified.");
+    } catch (error) {
+      showError(toError(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function declineTeacherSuggestion() {
+    setTeacherSuggestion(null);
+    setStatus("Teacher suggestion declined.");
   }
 
   async function join(event: FormEvent<HTMLFormElement>) {
@@ -235,7 +270,7 @@ export default function StudentPage() {
 
       {courseId > 0 && (
         <div className="grid gap-4 xl:grid-cols-[minmax(0,1.3fr)_minmax(360px,0.7fr)]">
-          <section className="flex min-h-[65vh] flex-col gap-2">
+          <section className="flex min-h-[65vh] flex-col gap-2 xl:h-[calc(100vh-18rem)] xl:min-h-[480px]">
             <h2 className="font-semibold">Course PDF</h2>
             {pdfUrl ? (
               <PdfReader
@@ -251,8 +286,40 @@ export default function StudentPage() {
             )}
           </section>
 
-          <section ref={chatRef} className="flex min-h-[65vh] flex-col gap-2">
+          <section
+            ref={chatRef}
+            className="flex min-h-[65vh] flex-col gap-2 xl:h-[calc(100vh-18rem)] xl:min-h-[480px]"
+          >
             <h2 className="font-semibold">Conversation</h2>
+            {teacherSuggestion && (
+              <div className="rounded border border-amber-500 bg-amber-950/20 p-3">
+                <p className="font-semibold">I think a teacher could help</p>
+                {teacherSuggestion.reason && (
+                  <p className="mt-1 text-sm opacity-80">{teacherSuggestion.reason}</p>
+                )}
+                <p className="mt-2 text-sm opacity-80">
+                  Would you like to send this question to your teacher?
+                </p>
+                <div className="mt-3 flex gap-2">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={approveTeacherSuggestion}
+                    className="rounded bg-amber-600 px-3 py-1.5 text-sm text-white disabled:opacity-50"
+                  >
+                    Approve
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={declineTeacherSuggestion}
+                    className="rounded border px-3 py-1.5 text-sm disabled:opacity-50"
+                  >
+                    Decline
+                  </button>
+                </div>
+              </div>
+            )}
             <div className="min-h-0 flex-1 space-y-3 overflow-y-auto rounded border p-3">
               {items.length === 0 && (
                 <p className="text-sm opacity-70">
