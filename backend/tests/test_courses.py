@@ -18,11 +18,15 @@ def main_module():
 
 
 class FakeResult:
-    def __init__(self, row):
+    def __init__(self, row=None, rows=None):
         self.row = row
+        self.rows = rows or []
 
     def fetchone(self):
         return self.row
+
+    def fetchall(self):
+        return self.rows
 
 
 class FakeConnection:
@@ -31,6 +35,7 @@ class FakeConnection:
         self.pdf_status = pdf_status
         self.exists = exists
         self.queries = []
+        self.recent_messages = []
 
     def __enter__(self):
         return self
@@ -50,6 +55,12 @@ class FakeConnection:
             return FakeResult({"id": 7} if self.exists else None)
         if query.startswith("SELECT 1 FROM messages"):
             return FakeResult({"exists": 1} if self.has_messages else None)
+        if query.startswith("SELECT question, CASE"):
+            return FakeResult(rows=self.recent_messages)
+        if query.startswith("SELECT level FROM courses"):
+            return FakeResult({"level": 3})
+        if query.startswith("SELECT COUNT(*) AS total"):
+            return FakeResult({"total": 0})
         if query.startswith("SELECT pdf_status FROM courses"):
             return FakeResult({"pdf_status": self.pdf_status})
         if query.startswith("UPDATE courses SET title"):
@@ -285,3 +296,66 @@ def test_student_can_create_a_teacher_help_request_from_pdf_passage(main_module,
     }
     assert inserted_message[2] == "Help with this passage"
     assert events == ["question", "help_request"]
+
+
+def test_short_student_follow_up_reuses_recent_course_context(main_module, monkeypatch):
+    connection = FakeConnection()
+    connection.recent_messages = [
+        {"question": "Why does sep='_' add underscores?", "reply": "It separates print arguments."},
+        {"question": "How does print use sep?", "reply": "sep controls the text between values."},
+    ]
+    retrieval_queries = []
+    tutor_calls = []
+    monkeypatch.setattr(main_module, "connect", lambda: connection)
+    monkeypatch.setattr(
+        main_module,
+        "search_chunks",
+        lambda course_id, query: retrieval_queries.append((course_id, query)) or ["print extract"],
+    )
+    monkeypatch.setattr(
+        main_module,
+        "give_hint",
+        lambda question, chunks, history: tutor_calls.append((question, chunks, history)) or {
+            "answer": "Clear explanation",
+            "suggest_teacher": True,
+            "suggestion_reason": "The student repeated a clarification request.",
+        },
+    )
+
+    result = main_module.ask(
+        7,
+        main_module.QuestionIn(question="Could you clarify?"),
+        {"sub": "9", "role": "student"},
+    )
+
+    history_query, history_parameters = next(
+        (query, parameters)
+        for query, parameters in connection.queries
+        if query.startswith("SELECT question, CASE")
+    )
+    assert "WHERE course_id = %s AND user_id = %s" in history_query
+    assert history_parameters == (
+        main_module.WAITING,
+        7,
+        9,
+        main_module.CONVERSATION_HISTORY_LIMIT,
+    )
+    assert retrieval_queries[0][0] == 7
+    assert "Could you clarify?" in retrieval_queries[0][1]
+    assert "How does print use sep?" in retrieval_queries[0][1]
+    assert tutor_calls == [
+        (
+            "Could you clarify?",
+            ["print extract"],
+            [
+                {"question": "How does print use sep?", "answer": "sep controls the text between values."},
+                {"question": "Why does sep='_' add underscores?", "answer": "It separates print arguments."},
+            ],
+        )
+    ]
+    assert result == {
+        "id": 88,
+        "answer": "Clear explanation",
+        "suggest_teacher": True,
+        "suggestion_reason": "The student repeated a clarification request.",
+    }
