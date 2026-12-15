@@ -21,6 +21,8 @@
 - [x] Store original course PDFs in private local MinIO, serve them only to enrolled students and assigned teachers, and clean replaced/deleted files.
 - [x] Build the local MinIO development image from upstream source because the prebuilt community image is no longer published.
 - [x] Add a split student PDF reader and conversation panel with selectable passages for AI help or direct teacher help requests.
+- [x] Use course-scoped recent conversation context for AI follow-ups and semantic retrieval, while keeping new standalone questions independent of old topics.
+- [x] Let the AI suggest teacher help after repeated confusion or human judgment needs; students must approve or decline before a help request is sent.
 
 ## Remaining
 

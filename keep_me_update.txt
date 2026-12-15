@@ -986,3 +986,37 @@ COMMIT;
 [README.md]: Documented the source-built local MinIO image as completed setup work.
 
 [keep_me_update.txt]: Logged the local MinIO source-build workaround for the unavailable published image.
+
+[frontend/src/app/student/layout.tsx]: Removed the narrow student layout wrapper and use the full viewport with a separate logout header.
+
+[frontend/src/app/student/page.tsx]: Expanded the PDF and conversation panels to fill the available desktop viewport height.
+
+[keep_me_update.txt]: Logged the full-size student reader layout update.
+
+[backend/agent.py]: Added recent user/assistant turns to AI prompts, contextual retrieval for short follow-ups, clearer explanation behavior, and language continuity.
+
+[backend/main.py]: Load up to four recent messages for the authenticated student and current course, then pass context to retrieval and the tutor.
+
+[backend/tests/test_agent.py]: Test context-aware retrieval for short follow-ups, isolation of standalone questions, and chronological chat history in tutor prompts.
+
+[backend/tests/test_courses.py]: Verify the ask endpoint scopes, loads, and forwards recent course conversation context.
+
+[README.md]: Recorded contextual AI follow-ups and retrieval as completed behavior.
+
+[keep_me_update.txt]: Logged course-scoped conversation context and regression coverage for AI follow-ups.
+
+[backend/agent.py]: Added structured AI hint results with teacher-suggestion reasoning, JSON parsing, and safe plain-text fallback.
+
+[backend/main.py]: Return AI teacher-suggestion metadata from the ask endpoint and keep suggested help out of the teacher queue until student approval.
+
+[frontend/src/lib/api.ts]: Added typed AI teacher-suggestion fields to the ask response.
+
+[frontend/src/app/student/page.tsx]: Added Approve/Decline controls for AI-suggested teacher help and mark the approved AI message as a teacher request.
+
+[backend/tests/test_agent.py]: Added JSON hint parsing and plain-text fallback coverage for teacher suggestions.
+
+[backend/tests/test_courses.py]: Added student AI follow-up coverage for contextual retrieval and teacher-suggestion metadata.
+
+[README.md]: Recorded student-approved AI-to-teacher escalation.
+
+[keep_me_update.txt]: Logged AI reasoning, student approval controls, API metadata, and tests.
