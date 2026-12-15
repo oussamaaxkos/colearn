@@ -9,7 +9,12 @@ from neo4j.exceptions import Neo4jError
 from pydantic import BaseModel, Field
 
 from admin import ensure_admin_account, router as admin_router
-from agent import give_hint
+from agent import (
+    CONVERSATION_HISTORY_LIMIT,
+    ConversationTurn,
+    build_retrieval_query,
+    give_hint,
+)
 from auth import router as auth_router, current_user, teacher_only
 from db import connect, init_db, log_event
 from organizations import (
@@ -324,16 +329,40 @@ def set_level(course_id: int, data: LevelIn, user=Depends(teacher_only)):
 
 # ---------- student ----------
 
+def recent_conversation(conn, course_id: int, student_id: int) -> list[ConversationTurn]:
+    rows = conn.execute(
+        "SELECT question, CASE "
+        "WHEN NULLIF(BTRIM(teacher_reply), '') IS NOT NULL THEN teacher_reply "
+        "WHEN approved AND answer <> %s THEN answer ELSE '' END AS reply "
+        "FROM messages WHERE course_id = %s AND user_id = %s "
+        "ORDER BY created_at DESC, id DESC LIMIT %s",
+        (WAITING, course_id, student_id, CONVERSATION_HISTORY_LIMIT),
+    ).fetchall()
+    return [
+        {"question": row["question"], "answer": row["reply"]}
+        for row in reversed(rows)
+    ]
+
+
 @app.post("/courses/{course_id}/ask")
 def ask(course_id: int, data: QuestionIn, user=Depends(current_user)):
     require_student(user)
     student_id = int(user["sub"])
     with connect() as conn:
         require_student_course(conn, course_id, student_id)
-    chunks = search_chunks(course_id, data.question)
+        history = recent_conversation(conn, course_id, student_id)
+    retrieval_query = build_retrieval_query(data.question, history)
+    chunks = search_chunks(course_id, retrieval_query)
     if not chunks:
         raise HTTPException(404, "No PDF indexed for this course")
-    answer = give_hint(data.question, chunks)
+    hint = give_hint(data.question, chunks, history)
+    if isinstance(hint, str):
+        hint = {
+            "answer": hint,
+            "suggest_teacher": False,
+            "suggestion_reason": "",
+        }
+    answer = hint["answer"]
     with connect() as conn:
         course = conn.execute("SELECT level FROM courses WHERE id = %s", (course_id,)).fetchone()
         recent_help = conn.execute(
@@ -354,7 +383,12 @@ def ask(course_id: int, data: QuestionIn, user=Depends(current_user)):
             log_event(conn, "hint_shown", row["id"], user)
         else:
             log_event(conn, "held_for_review", row["id"], user, reason)
-    return {"id": row["id"], "answer": answer if approved else WAITING}
+    return {
+        "id": row["id"],
+        "answer": answer if approved else WAITING,
+        "suggest_teacher": hint["suggest_teacher"] if approved else False,
+        "suggestion_reason": hint["suggestion_reason"] if approved else "",
+    }
 
 
 @app.get("/courses/{course_id}/my-messages")
