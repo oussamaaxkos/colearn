@@ -38,6 +38,7 @@ from rag import (
     get_course_pdf_object_key,
     index_chunks,
     read_pdf_chunks,
+    select_course_bm25,
     search_chunks,
 )
 
@@ -73,6 +74,11 @@ def normalize_course_title(title: str) -> str:
 
 class QuestionIn(BaseModel):
     question: str
+
+
+class SectionSearchQuestionIn(BaseModel):
+    question: str = Field(min_length=1, max_length=4000)
+    context_course_id: int | None = None
 
 
 class TeacherHelpIn(BaseModel):
@@ -344,18 +350,18 @@ def recent_conversation(conn, course_id: int, student_id: int) -> list[Conversat
     ]
 
 
-@app.post("/courses/{course_id}/ask")
-def ask(course_id: int, data: QuestionIn, user=Depends(current_user)):
-    require_student(user)
+def create_course_answer(
+    course_id: int,
+    question: str,
+    user,
+    history: list[ConversationTurn],
+):
     student_id = int(user["sub"])
-    with connect() as conn:
-        require_student_course(conn, course_id, student_id)
-        history = recent_conversation(conn, course_id, student_id)
-    retrieval_query = build_retrieval_query(data.question, history)
+    retrieval_query = build_retrieval_query(question, history)
     chunks = search_chunks(course_id, retrieval_query)
     if not chunks:
         raise HTTPException(404, "No PDF indexed for this course")
-    hint = give_hint(data.question, chunks, history)
+    hint = give_hint(question, chunks, history)
     if isinstance(hint, str):
         hint = {
             "answer": hint,
@@ -376,7 +382,7 @@ def ask(course_id: int, data: QuestionIn, user=Depends(current_user)):
         row = conn.execute(
             "INSERT INTO messages (course_id, user_id, question, answer, approved) "
             "VALUES (%s, %s, %s, %s, %s) RETURNING id",
-            (course_id, student_id, data.question, answer, approved),
+            (course_id, student_id, question, answer, approved),
         ).fetchone()
         log_event(conn, "question", row["id"], user)
         if approved:
@@ -388,6 +394,71 @@ def ask(course_id: int, data: QuestionIn, user=Depends(current_user)):
         "answer": answer if approved else WAITING,
         "suggest_teacher": hint["suggest_teacher"] if approved else False,
         "suggestion_reason": hint["suggestion_reason"] if approved else "",
+    }
+
+
+@app.post("/courses/{course_id}/ask")
+def ask(course_id: int, data: QuestionIn, user=Depends(current_user)):
+    require_student(user)
+    student_id = int(user["sub"])
+    with connect() as conn:
+        require_student_course(conn, course_id, student_id)
+        history = recent_conversation(conn, course_id, student_id)
+    return create_course_answer(course_id, data.question, user, history)
+
+
+@app.post("/student/ask")
+def ask_across_sections(data: SectionSearchQuestionIn, user=Depends(current_user)):
+    require_student(user)
+    student_id = int(user["sub"])
+    question = data.question.strip()
+    if not question:
+        raise HTTPException(422, "Question cannot be empty")
+
+    with connect() as conn:
+        courses = conn.execute(
+            "SELECT DISTINCT c.id, c.title, m.name AS module_name, "
+            "major.name AS major_name FROM courses c "
+            "JOIN modules m ON m.id = c.module_id "
+            "JOIN majors major ON major.id = m.major_id "
+            "JOIN sections s ON s.module_id = m.id "
+            "JOIN section_students ss ON ss.section_id = s.id "
+            "WHERE ss.student_id = %s AND c.pdf_status = 'indexed' "
+            "ORDER BY major.name, m.name, c.title, c.id",
+            (student_id,),
+        ).fetchall()
+        course_by_id = {course["id"]: course for course in courses}
+        if not course_by_id:
+            raise HTTPException(404, "There are no indexed PDFs in your joined sections")
+
+        context_course_id = data.context_course_id
+        context_history = []
+        if (
+            context_course_id in course_by_id
+            and len(question) < 120
+        ):
+            context_history = recent_conversation(conn, context_course_id, student_id)
+
+    ranking_query = build_retrieval_query(question, context_history)
+    matched_course_id = select_course_bm25(list(course_by_id), ranking_query)
+    if matched_course_id is None and context_history and context_course_id is not None:
+        matched_course_id = context_course_id
+    if matched_course_id is None:
+        raise HTTPException(
+            404,
+            "No matching PDF found in your joined sections. Try adding a course topic or select a specific course.",
+        )
+
+    matched_course = course_by_id[matched_course_id]
+    with connect() as conn:
+        history = recent_conversation(conn, matched_course_id, student_id)
+    result = create_course_answer(matched_course_id, question, user, history)
+    return {
+        **result,
+        "course_id": matched_course_id,
+        "course_title": matched_course["title"],
+        "module_name": matched_course["module_name"],
+        "major_name": matched_course["major_name"],
     }
 
 

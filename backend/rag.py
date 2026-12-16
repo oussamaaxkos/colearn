@@ -1,4 +1,8 @@
 import os
+import re
+from collections import Counter, defaultdict
+from math import log
+
 from fastembed import TextEmbedding
 from neo4j import GraphDatabase
 from pypdf import PdfReader
@@ -75,3 +79,76 @@ def search_chunks(course_id, question, k=4):
             LIMIT $k
         """, course_id=course_id, vector=vector, k=k)
     return [r["text"] for r in records]
+
+
+def _tokens(text):
+    return re.findall(r"\w+", text.casefold(), flags=re.UNICODE)
+
+
+def _rank_course_documents(query, documents):
+    query_terms = set(_tokens(query))
+    course_texts = defaultdict(list)
+    for course_id, text in documents:
+        if text:
+            course_texts[course_id].append(text)
+    tokenized_documents = []
+    for course_id, texts in course_texts.items():
+        tokens = _tokens(" ".join(texts))
+        if tokens:
+            tokenized_documents.append((course_id, tokens))
+    if not query_terms or not tokenized_documents:
+        return None
+
+    document_count = len(tokenized_documents)
+    average_length = sum(len(tokens) for _, tokens in tokenized_documents) / document_count
+    document_frequencies = Counter(
+        term
+        for _, tokens in tokenized_documents
+        for term in set(tokens)
+    )
+    course_scores = {}
+    k1 = 1.5
+    b = 0.75
+
+    for course_id, tokens in tokenized_documents:
+        frequencies = Counter(tokens)
+        score = 0.0
+        for term in query_terms:
+            frequency = frequencies[term]
+            if not frequency:
+                continue
+            frequency_in_documents = document_frequencies[term]
+            inverse_document_frequency = log(
+                1 + (document_count - frequency_in_documents + 0.5)
+                / (frequency_in_documents + 0.5)
+            )
+            length_normalization = 1 - b + b * len(tokens) / average_length
+            score += (
+                inverse_document_frequency
+                * frequency
+                * (k1 + 1)
+                / (frequency + k1 * length_normalization)
+            )
+        if score > course_scores.get(course_id, 0.0):
+            course_scores[course_id] = score
+
+    if not course_scores:
+        return None
+    return max(course_scores, key=lambda course_id: (course_scores[course_id], -course_id))
+
+
+def select_course_bm25(course_ids, query):
+    eligible_course_ids = sorted(set(course_ids))
+    if not eligible_course_ids or not _tokens(query):
+        return None
+
+    auth = ("neo4j", os.environ["NEO4J_PASSWORD"])
+    with GraphDatabase.driver("bolt://neo4j:7687", auth=auth) as driver:
+        records, _, _ = driver.execute_query(
+            "MATCH (chunk:Chunk) "
+            "WHERE chunk.courseId IN $course_ids "
+            "RETURN chunk.courseId AS course_id, chunk.text AS text",
+            course_ids=eligible_course_ids,
+        )
+    documents = [(record["course_id"], record["text"]) for record in records]
+    return _rank_course_documents(query, documents)
