@@ -1072,3 +1072,13 @@ COMMIT;
 [README.md]: Updated the joined-section search description to include BM25 shortlisting, LLM reranking, and student confirmation for uncertain matches.
 
 [keep_me_update.txt]: Logged BM25 candidate evidence, LLM reranking thresholds, explicit PDF selection, UI fallback, and regression coverage.
+
+[backend/agent.py]: Added unique explicit course-title matching that recognizes camel-cased names such as PythonDSE.
+
+[backend/main.py]: Preferentially auto-select a unique course whose title is explicitly named in the student's question before asking the LLM to rerank.
+
+[backend/tests/test_courses.py]: Added a regression case for a Python question with PythonDSE, JavaDSE, and C++DSE candidates, ensuring the Python PDF is selected directly.
+
+[README.md]: Documented direct selection for a unique explicit course-name match.
+
+[keep_me_update.txt]: Logged the explicit course-name match and its regression test.
