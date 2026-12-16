@@ -74,15 +74,17 @@ def normalize_course_title(title: str) -> str:
 
 class QuestionIn(BaseModel):
     question: str
+    conversation_id: int | None = None
 
 
 class SectionSearchQuestionIn(BaseModel):
     question: str = Field(min_length=1, max_length=4000)
-    context_course_id: int | None = None
+    conversation_id: int | None = None
 
 
 class TeacherHelpIn(BaseModel):
     question: str = Field(min_length=1, max_length=4000)
+    conversation_id: int | None = None
 
 
 class ReplyIn(BaseModel):
@@ -335,14 +337,30 @@ def set_level(course_id: int, data: LevelIn, user=Depends(teacher_only)):
 
 # ---------- student ----------
 
-def recent_conversation(conn, course_id: int, student_id: int) -> list[ConversationTurn]:
+def require_student_conversation(conn, conversation_id: int, student_id: int):
+    conversation = conn.execute(
+        "SELECT id FROM conversations WHERE id = %s AND user_id = %s",
+        (conversation_id, student_id),
+    ).fetchone()
+    if not conversation:
+        raise HTTPException(404, "Conversation not found")
+    return conversation
+
+
+def recent_conversation(
+    conn,
+    conversation_id: int | None,
+    student_id: int,
+) -> list[ConversationTurn]:
+    if conversation_id is None:
+        return []
     rows = conn.execute(
         "SELECT question, CASE "
         "WHEN NULLIF(BTRIM(teacher_reply), '') IS NOT NULL THEN teacher_reply "
         "WHEN approved AND answer <> %s THEN answer ELSE '' END AS reply "
-        "FROM messages WHERE course_id = %s AND user_id = %s "
+        "FROM messages WHERE conversation_id = %s AND user_id = %s "
         "ORDER BY created_at DESC, id DESC LIMIT %s",
-        (WAITING, course_id, student_id, CONVERSATION_HISTORY_LIMIT),
+        (WAITING, conversation_id, student_id, CONVERSATION_HISTORY_LIMIT),
     ).fetchall()
     return [
         {"question": row["question"], "answer": row["reply"]}
@@ -350,11 +368,41 @@ def recent_conversation(conn, course_id: int, student_id: int) -> list[Conversat
     ]
 
 
+def latest_conversation_course(conn, conversation_id: int, student_id: int):
+    row = conn.execute(
+        "SELECT course_id FROM messages "
+        "WHERE conversation_id = %s AND user_id = %s "
+        "ORDER BY created_at DESC, id DESC LIMIT 1",
+        (conversation_id, student_id),
+    ).fetchone()
+    return row["course_id"] if row else None
+
+
+def get_or_create_conversation(
+    conn,
+    user_id: int,
+    course_id: int,
+    question: str,
+    conversation_id: int | None,
+) -> int:
+    if conversation_id is not None:
+        require_student_conversation(conn, conversation_id, user_id)
+        return conversation_id
+    title = " ".join(question.split())[:80] or "New conversation"
+    row = conn.execute(
+        "INSERT INTO conversations (user_id, course_id, title) "
+        "VALUES (%s, %s, %s) RETURNING id",
+        (user_id, course_id, title),
+    ).fetchone()
+    return row["id"]
+
+
 def create_course_answer(
     course_id: int,
     question: str,
     user,
     history: list[ConversationTurn],
+    conversation_id: int | None,
 ):
     student_id = int(user["sub"])
     retrieval_query = build_retrieval_query(question, history)
@@ -370,6 +418,13 @@ def create_course_answer(
         }
     answer = hint["answer"]
     with connect() as conn:
+        conversation_id = get_or_create_conversation(
+            conn,
+            student_id,
+            course_id,
+            question,
+            conversation_id,
+        )
         course = conn.execute("SELECT level FROM courses WHERE id = %s", (course_id,)).fetchone()
         recent_help = conn.execute(
             "SELECT COUNT(*) AS total FROM events e JOIN messages m ON m.id = e.message_id "
@@ -380,10 +435,15 @@ def create_course_answer(
         reason = review_reason(course["level"], recent_help)
         approved = reason is None
         row = conn.execute(
-            "INSERT INTO messages (course_id, user_id, question, answer, approved) "
-            "VALUES (%s, %s, %s, %s, %s) RETURNING id",
-            (course_id, student_id, question, answer, approved),
+            "INSERT INTO messages "
+            "(course_id, user_id, conversation_id, question, answer, approved) "
+            "VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
+            (course_id, student_id, conversation_id, question, answer, approved),
         ).fetchone()
+        conn.execute(
+            "UPDATE conversations SET updated_at = now() WHERE id = %s",
+            (conversation_id,),
+        )
         log_event(conn, "question", row["id"], user)
         if approved:
             log_event(conn, "hint_shown", row["id"], user)
@@ -394,6 +454,7 @@ def create_course_answer(
         "answer": answer if approved else WAITING,
         "suggest_teacher": hint["suggest_teacher"] if approved else False,
         "suggestion_reason": hint["suggestion_reason"] if approved else "",
+        "conversation_id": conversation_id,
     }
 
 
@@ -403,8 +464,16 @@ def ask(course_id: int, data: QuestionIn, user=Depends(current_user)):
     student_id = int(user["sub"])
     with connect() as conn:
         require_student_course(conn, course_id, student_id)
-        history = recent_conversation(conn, course_id, student_id)
-    return create_course_answer(course_id, data.question, user, history)
+        if data.conversation_id is not None:
+            require_student_conversation(conn, data.conversation_id, student_id)
+        history = recent_conversation(conn, data.conversation_id, student_id)
+    return create_course_answer(
+        course_id,
+        data.question,
+        user,
+        history,
+        data.conversation_id,
+    )
 
 
 @app.post("/student/ask")
@@ -431,17 +500,27 @@ def ask_across_sections(data: SectionSearchQuestionIn, user=Depends(current_user
         if not course_by_id:
             raise HTTPException(404, "There are no indexed PDFs in your joined sections")
 
-        context_course_id = data.context_course_id
+        context_course_id = None
         context_history = []
-        if (
-            context_course_id in course_by_id
-            and len(question) < 120
-        ):
-            context_history = recent_conversation(conn, context_course_id, student_id)
+        if data.conversation_id is not None:
+            require_student_conversation(conn, data.conversation_id, student_id)
+            context_history = recent_conversation(
+                conn,
+                data.conversation_id,
+                student_id,
+            )
+            latest_course_id = latest_conversation_course(
+                conn,
+                data.conversation_id,
+                student_id,
+            )
+            if latest_course_id in course_by_id:
+                context_course_id = latest_course_id
 
-    ranking_query = build_retrieval_query(question, context_history)
+    ranking_history = context_history if len(question) < 120 else []
+    ranking_query = build_retrieval_query(question, ranking_history)
     matched_course_id = select_course_bm25(list(course_by_id), ranking_query)
-    if matched_course_id is None and context_history and context_course_id is not None:
+    if matched_course_id is None and context_course_id is not None:
         matched_course_id = context_course_id
     if matched_course_id is None:
         raise HTTPException(
@@ -450,9 +529,13 @@ def ask_across_sections(data: SectionSearchQuestionIn, user=Depends(current_user
         )
 
     matched_course = course_by_id[matched_course_id]
-    with connect() as conn:
-        history = recent_conversation(conn, matched_course_id, student_id)
-    result = create_course_answer(matched_course_id, question, user, history)
+    result = create_course_answer(
+        matched_course_id,
+        question,
+        user,
+        context_history,
+        data.conversation_id,
+    )
     return {
         **result,
         "course_id": matched_course_id,
@@ -475,6 +558,53 @@ def my_messages(course_id: int, user=Depends(current_user)):
         ).fetchall()
 
 
+@app.get("/student/conversations")
+def list_student_conversations(user=Depends(current_user)):
+    require_student(user)
+    with connect() as conn:
+        return conn.execute(
+            "SELECT conversation.id, conversation.title, conversation.updated_at, "
+            "COALESCE(latest.course_id, conversation.course_id) AS course_id, "
+            "latest.course_title, latest.module_name, latest.major_name "
+            "FROM conversations conversation "
+            "LEFT JOIN LATERAL ("
+            "SELECT m.course_id, c.title AS course_title, mod.name AS module_name, "
+            "major.name AS major_name FROM messages m "
+            "JOIN courses c ON c.id = m.course_id "
+            "JOIN modules mod ON mod.id = c.module_id "
+            "JOIN majors major ON major.id = mod.major_id "
+            "WHERE m.conversation_id = conversation.id "
+            "ORDER BY m.created_at DESC, m.id DESC LIMIT 1"
+            ") latest ON TRUE "
+            "WHERE conversation.user_id = %s "
+            "ORDER BY conversation.updated_at DESC, conversation.id DESC",
+            (int(user["sub"]),),
+        ).fetchall()
+
+
+@app.get("/student/conversations/{conversation_id}/messages")
+def student_conversation_messages(
+    conversation_id: int,
+    user=Depends(current_user),
+):
+    require_student(user)
+    student_id = int(user["sub"])
+    with connect() as conn:
+        require_student_conversation(conn, conversation_id, student_id)
+        return conn.execute(
+            "SELECT m.id, m.conversation_id, m.course_id, m.question, "
+            "CASE WHEN m.approved THEN m.answer ELSE %s END AS answer, "
+            "m.needs_help, m.teacher_reply, m.approved, c.title AS course_title, "
+            "mod.name AS module_name, major.name AS major_name "
+            "FROM messages m JOIN courses c ON c.id = m.course_id "
+            "JOIN modules mod ON mod.id = c.module_id "
+            "JOIN majors major ON major.id = mod.major_id "
+            "WHERE m.conversation_id = %s AND m.user_id = %s "
+            "ORDER BY m.created_at, m.id",
+            (WAITING, conversation_id, student_id),
+        ).fetchall()
+
+
 @app.post("/courses/{course_id}/help")
 def request_teacher_help(
     course_id: int,
@@ -488,14 +618,31 @@ def request_teacher_help(
     student_id = int(user["sub"])
     with connect() as conn:
         require_student_course(conn, course_id, student_id)
+        conversation_id = get_or_create_conversation(
+            conn,
+            student_id,
+            course_id,
+            question,
+            data.conversation_id,
+        )
         row = conn.execute(
-            "INSERT INTO messages (course_id, user_id, question, answer, approved, needs_help) "
-            "VALUES (%s, %s, %s, %s, TRUE, TRUE) RETURNING id",
-            (course_id, student_id, question, WAITING),
+            "INSERT INTO messages "
+            "(course_id, user_id, conversation_id, question, answer, approved, needs_help) "
+            "VALUES (%s, %s, %s, %s, %s, TRUE, TRUE) RETURNING id",
+            (course_id, student_id, conversation_id, question, WAITING),
         ).fetchone()
+        conn.execute(
+            "UPDATE conversations SET updated_at = now() WHERE id = %s",
+            (conversation_id,),
+        )
         log_event(conn, "question", row["id"], user)
         log_event(conn, "help_request", row["id"], user)
-    return {"id": row["id"], "answer": WAITING, "needs_help": True}
+    return {
+        "id": row["id"],
+        "answer": WAITING,
+        "needs_help": True,
+        "conversation_id": conversation_id,
+    }
 
 
 @app.post("/messages/{message_id}/help")

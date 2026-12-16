@@ -37,6 +37,7 @@ class FakeConnection:
         self.queries = []
         self.recent_messages = []
         self.eligible_courses = []
+        self.conversation_ids = {55}
 
     def __enter__(self):
         return self
@@ -58,6 +59,10 @@ class FakeConnection:
             return FakeResult({"exists": 1} if self.has_messages else None)
         if query.startswith("SELECT question, CASE"):
             return FakeResult(rows=self.recent_messages)
+        if query.startswith("SELECT id FROM conversations"):
+            return FakeResult(
+                {"id": parameters[0]} if parameters[0] in self.conversation_ids else None
+            )
         if query.startswith("SELECT DISTINCT c.id, c.title, m.name AS module_name"):
             return FakeResult(rows=self.eligible_courses)
         if query.startswith("SELECT level FROM courses"):
@@ -74,6 +79,9 @@ class FakeConnection:
             return FakeResult({"id": 7})
         if query.startswith("INSERT INTO messages"):
             return FakeResult({"id": 88})
+        if query.startswith("INSERT INTO conversations"):
+            self.conversation_ids.add(177)
+            return FakeResult({"id": 177})
         if query.startswith("SELECT c.id, c.title, c.level"):
             return FakeResult({
                 "id": 7,
@@ -296,8 +304,11 @@ def test_student_can_create_a_teacher_help_request_from_pdf_passage(main_module,
         "id": 88,
         "answer": main_module.WAITING,
         "needs_help": True,
+        "conversation_id": 177,
     }
-    assert inserted_message[2] == "Help with this passage"
+    assert inserted_message[3] == "Help with this passage"
+    assert inserted_message[2] == 177
+    assert result["conversation_id"] == 177
     assert events == ["question", "help_request"]
 
 
@@ -327,7 +338,7 @@ def test_short_student_follow_up_reuses_recent_course_context(main_module, monke
 
     result = main_module.ask(
         7,
-        main_module.QuestionIn(question="Could you clarify?"),
+        main_module.QuestionIn(question="Could you clarify?", conversation_id=55),
         {"sub": "9", "role": "student"},
     )
 
@@ -336,10 +347,10 @@ def test_short_student_follow_up_reuses_recent_course_context(main_module, monke
         for query, parameters in connection.queries
         if query.startswith("SELECT question, CASE")
     )
-    assert "WHERE course_id = %s AND user_id = %s" in history_query
+    assert "WHERE conversation_id = %s AND user_id = %s" in history_query
     assert history_parameters == (
         main_module.WAITING,
-        7,
+        55,
         9,
         main_module.CONVERSATION_HISTORY_LIMIT,
     )
@@ -361,7 +372,62 @@ def test_short_student_follow_up_reuses_recent_course_context(main_module, monke
         "answer": "Clear explanation",
         "suggest_teacher": True,
         "suggestion_reason": "The student repeated a clarification request.",
+        "conversation_id": 55,
     }
+
+
+def test_conversation_history_is_scoped_to_thread_and_student(main_module):
+    connection = FakeConnection()
+    connection.recent_messages = [
+        {"question": "second", "reply": "two"},
+        {"question": "first", "reply": "one"},
+    ]
+
+    history = main_module.recent_conversation(connection, 55, 9)
+
+    query, parameters = connection.queries[0]
+    assert "WHERE conversation_id = %s AND user_id = %s" in query
+    assert "course_id" not in query
+    assert parameters == (
+        main_module.WAITING,
+        55,
+        9,
+        main_module.CONVERSATION_HISTORY_LIMIT,
+    )
+    assert history == [
+        {"question": "first", "answer": "one"},
+        {"question": "second", "answer": "two"},
+    ]
+
+
+def test_student_cannot_use_another_students_conversation(main_module, monkeypatch):
+    connection = FakeConnection()
+    monkeypatch.setattr(main_module, "connect", lambda: connection)
+    monkeypatch.setattr(
+        main_module,
+        "search_chunks",
+        lambda *args: pytest.fail("AI retrieval must not run for another student's thread"),
+    )
+
+    with pytest.raises(HTTPException) as error:
+        main_module.ask(
+            7,
+            main_module.QuestionIn(question="Continue this", conversation_id=999),
+            {"sub": "9", "role": "student"},
+        )
+
+    assert error.value.status_code == 404
+
+
+def test_conversation_message_endpoint_filters_by_owner_and_thread(main_module, monkeypatch):
+    connection = FakeConnection()
+    monkeypatch.setattr(main_module, "connect", lambda: connection)
+
+    main_module.student_conversation_messages(55, {"sub": "9", "role": "student"})
+
+    query, parameters = connection.queries[-1]
+    assert "WHERE m.conversation_id = %s AND m.user_id = %s" in query
+    assert parameters == (main_module.WAITING, 55, 9)
 
 
 def test_section_search_uses_bm25_only_for_courses_in_joined_sections(main_module, monkeypatch):
@@ -423,6 +489,7 @@ def test_section_search_uses_bm25_only_for_courses_in_joined_sections(main_modul
         "answer": "The separator goes between printed values.",
         "suggest_teacher": False,
         "suggestion_reason": "",
+        "conversation_id": 177,
         "course_id": 7,
         "course_title": "Python Basics",
         "module_name": "Programming",
