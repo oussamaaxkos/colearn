@@ -62,6 +62,12 @@ export type Answer = {
   suggest_teacher: boolean;
   suggestion_reason: string;
 };
+export type SectionSearchAnswer = Answer & {
+  course_id: number;
+  course_title: string;
+  module_name: string;
+  major_name: string;
+};
 export type AuthResult = {
   token: string;
   role: "student" | "teacher" | "admin";
@@ -225,6 +231,14 @@ export async function getCoursePdf(courseId: number): Promise<Blob> {
 // student
 export const askQuestion = (courseId: number, question: string) =>
   request<Answer>(`/courses/${courseId}/ask`, post({ question }));
+export const askAcrossSections = (question: string, contextCourseId?: number) =>
+  request<SectionSearchAnswer>(
+    "/student/ask",
+    post({
+      question,
+      ...(contextCourseId ? { context_course_id: contextCourseId } : {}),
+    }),
+  );
 export const requestTeacherHelp = (courseId: number, question: string) =>
   request<{ id: number; answer: string; needs_help: boolean }>(
     `/courses/${courseId}/help`,

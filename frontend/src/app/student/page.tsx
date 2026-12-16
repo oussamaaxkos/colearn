@@ -3,8 +3,10 @@
 import dynamic from "next/dynamic";
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import {
+  askAcrossSections,
   askQuestion,
   askTeacher,
+  Answer,
   Course,
   getCoursePdf,
   getCourses,
@@ -12,6 +14,7 @@ import {
   joinSection,
   Message,
   requestTeacherHelp,
+  SectionSearchAnswer,
 } from "@/lib/api";
 
 const PdfReader = dynamic(() => import("./PdfReader"), {
@@ -23,9 +26,22 @@ function toError(error: unknown): Error {
   return error instanceof Error ? error : new Error("The request could not be completed");
 }
 
+function isSectionSearchAnswer(
+  result: Answer | SectionSearchAnswer,
+): result is SectionSearchAnswer {
+  return "course_id" in result && typeof result.course_id === "number";
+}
+
 export default function StudentPage() {
   const [courses, setCourses] = useState<Course[]>([]);
   const [courseId, setCourseId] = useState(0);
+  const [askMode, setAskMode] = useState<"course" | "sections">("course");
+  const [searchMatch, setSearchMatch] = useState<{
+    courseId: number;
+    title: string;
+    module: string;
+    major: string;
+  } | null>(null);
   const [messageState, setMessageState] = useState<{
     courseId: number;
     items: Message[];
@@ -118,15 +134,32 @@ export default function StudentPage() {
     setBusy(true);
     setStatus("Thinking...");
     try {
-      const result = await askQuestion(targetCourseId, question);
+      const result = askMode === "sections"
+        ? await askAcrossSections(question, searchMatch?.courseId)
+        : await askQuestion(targetCourseId, question);
+      if (isSectionSearchAnswer(result)) {
+        setCourseId(result.course_id);
+        setSearchMatch({
+          courseId: result.course_id,
+          title: result.course_title,
+          module: result.module_name,
+          major: result.major_name,
+        });
+      } else {
+        setSearchMatch(null);
+      }
       setTeacherSuggestion(
         result.suggest_teacher
           ? { messageId: result.id, reason: result.suggestion_reason }
           : null,
       );
-      await reload(targetCourseId);
+      await reload(isSectionSearchAnswer(result) ? result.course_id : targetCourseId);
       form.reset();
-      setStatus("");
+      setStatus(
+        isSectionSearchAnswer(result)
+          ? `Best matching PDF: ${result.major_name} / ${result.module_name} / ${result.course_title}`
+          : "",
+      );
     } catch (error) {
       showError(toError(error));
     } finally {
@@ -246,20 +279,41 @@ export default function StudentPage() {
           <button type="submit" className="rounded border px-3">Join class</button>
         </form>
 
-        {courses.length > 0 ? (
-          <select
-            value={courseId}
-            onChange={(event) => setCourseId(Number(event.target.value))}
-            aria-label="Course"
-            className="w-full rounded border p-2"
-          >
-            {courses.map((course) => (
-              <option key={course.id} value={course.id}>
-                {course.major_name} / {course.module_name} / {course.title}
-              </option>
-            ))}
-          </select>
-        ) : (
+        {courses.length > 0 && (
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <select
+              value={askMode}
+              onChange={(event) => {
+                const mode = event.target.value as "course" | "sections";
+                setAskMode(mode);
+                if (mode === "course") setSearchMatch(null);
+              }}
+              aria-label="Question search mode"
+              className="w-full rounded border p-2 sm:w-auto"
+            >
+              <option value="course">Ask about this course</option>
+              <option value="sections">Search my joined sections</option>
+            </select>
+            {askMode === "course" && (
+              <select
+                value={courseId}
+                onChange={(event) => {
+                  setCourseId(Number(event.target.value));
+                  setSearchMatch(null);
+                }}
+                aria-label="Course"
+                className="min-w-0 flex-1 rounded border p-2"
+              >
+                {courses.map((course) => (
+                  <option key={course.id} value={course.id}>
+                    {course.major_name} / {course.module_name} / {course.title}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+        )}
+        {courses.length === 0 && (
           <p className="rounded border p-2 text-sm">
             No courses are available yet. Join a class with your teacher&apos;s code.
           </p>
@@ -321,9 +375,16 @@ export default function StudentPage() {
               </div>
             )}
             <div className="min-h-0 flex-1 space-y-3 overflow-y-auto rounded border p-3">
+              {searchMatch && searchMatch.courseId === courseId && (
+                <p className="rounded bg-blue-950/30 p-2 text-sm">
+                  Answered from: {searchMatch.major} / {searchMatch.module} / {searchMatch.title}
+                </p>
+              )}
               {items.length === 0 && (
                 <p className="text-sm opacity-70">
-                  Ask a question below, or select a passage in the PDF to get help.
+                  {askMode === "sections"
+                    ? "Ask about a topic and AI will find the closest PDF in your joined sections."
+                    : "Ask a question below, or select a passage in the PDF to get help."}
                 </p>
               )}
               {items.map((item) => (
@@ -350,7 +411,11 @@ export default function StudentPage() {
             <form onSubmit={send} className="flex flex-col gap-2">
               <textarea
                 name="question"
-                placeholder="Ask a question about this course"
+                placeholder={
+                  askMode === "sections"
+                    ? "Ask about any topic in your joined sections"
+                    : "Ask a question about this course"
+                }
                 required
                 className="min-h-20 rounded border p-2"
               />
@@ -359,7 +424,7 @@ export default function StudentPage() {
                 disabled={busy}
                 className="rounded bg-blue-600 p-2 text-white disabled:opacity-50"
               >
-                Ask AI
+                {askMode === "sections" ? "Search PDFs and ask AI" : "Ask AI"}
               </button>
             </form>
           </section>
