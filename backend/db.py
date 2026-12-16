@@ -44,6 +44,52 @@ def init_db():
         conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS teacher_reply TEXT")
         conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS approved BOOLEAN NOT NULL DEFAULT TRUE")
         conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS ai_answer TEXT")
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS conversations (
+                id SERIAL PRIMARY KEY,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                course_id INTEGER REFERENCES courses(id),
+                title TEXT NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            )
+        """)
+        conn.execute(
+            "ALTER TABLE messages ADD COLUMN IF NOT EXISTS "
+            "conversation_id INTEGER REFERENCES conversations(id)"
+        )
+        conn.execute("""
+            WITH legacy_conversations AS (
+                SELECT user_id, course_id, MIN(id) AS first_message_id,
+                       MIN(created_at) AS created_at, MAX(created_at) AS updated_at
+                FROM messages
+                WHERE conversation_id IS NULL AND user_id IS NOT NULL
+                GROUP BY user_id, course_id
+            ),
+            created_conversations AS (
+                INSERT INTO conversations (user_id, course_id, title, created_at, updated_at)
+                SELECT legacy.user_id, legacy.course_id,
+                       LEFT(first_message.question, 80),
+                       legacy.created_at, legacy.updated_at
+                FROM legacy_conversations legacy
+                JOIN messages first_message ON first_message.id = legacy.first_message_id
+                RETURNING id, user_id, course_id
+            )
+            UPDATE messages message
+            SET conversation_id = conversation.id
+            FROM created_conversations conversation
+            WHERE message.conversation_id IS NULL
+              AND message.user_id = conversation.user_id
+              AND message.course_id = conversation.course_id
+        """)
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_messages_conversation_created "
+            "ON messages (conversation_id, created_at, id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_conversations_user_updated "
+            "ON conversations (user_id, updated_at DESC)"
+        )
 
         # delegation level: copied once from the old review_mode checkbox
         conn.execute("ALTER TABLE courses ADD COLUMN IF NOT EXISTS review_mode BOOLEAN NOT NULL DEFAULT FALSE")

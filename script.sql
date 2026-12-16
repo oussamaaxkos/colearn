@@ -227,6 +227,52 @@ CREATE INDEX IF NOT EXISTS idx_messages_course_user
 
 COMMIT;
 
+-- Student conversation history; older messages are grouped by student and course.
+BEGIN;
+
+CREATE TABLE IF NOT EXISTS public.conversations (
+    id SERIAL PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+    course_id INTEGER REFERENCES public.courses(id),
+    title TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+ALTER TABLE public.messages
+    ADD COLUMN IF NOT EXISTS conversation_id INTEGER
+    REFERENCES public.conversations(id);
+
+WITH legacy_conversations AS (
+    SELECT user_id, course_id, MIN(id) AS first_message_id,
+           MIN(created_at) AS created_at, MAX(created_at) AS updated_at
+    FROM public.messages
+    WHERE conversation_id IS NULL AND user_id IS NOT NULL
+    GROUP BY user_id, course_id
+),
+created_conversations AS (
+    INSERT INTO public.conversations (user_id, course_id, title, created_at, updated_at)
+    SELECT legacy.user_id, legacy.course_id,
+           LEFT(first_message.question, 80),
+           legacy.created_at, legacy.updated_at
+    FROM legacy_conversations legacy
+    JOIN public.messages first_message ON first_message.id = legacy.first_message_id
+    RETURNING id, user_id, course_id
+)
+UPDATE public.messages message
+SET conversation_id = conversation.id
+FROM created_conversations conversation
+WHERE message.conversation_id IS NULL
+  AND message.user_id = conversation.user_id
+  AND message.course_id = conversation.course_id;
+
+CREATE INDEX IF NOT EXISTS idx_messages_conversation_created
+    ON public.messages (conversation_id, created_at, id);
+CREATE INDEX IF NOT EXISTS idx_conversations_user_updated
+    ON public.conversations (user_id, updated_at DESC);
+
+COMMIT;
+
 -- First-login email verification and administrator-provisioned accounts.
 BEGIN;
 
