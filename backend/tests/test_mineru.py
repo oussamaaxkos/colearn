@@ -1,6 +1,9 @@
 import json
+import socket
 import zipfile
 from io import BytesIO
+from urllib.error import URLError
+from urllib.request import Request
 
 import mineru
 import pytest
@@ -84,6 +87,25 @@ def test_parse_pdf_requires_api_token(monkeypatch):
 
     with pytest.raises(mineru.MineruError, match="MINERU_API"):
         mineru.parse_pdf(BytesIO(b"%PDF-1.7"), "course.pdf")
+
+
+def test_network_error_identifies_stage_without_exposing_signed_url(monkeypatch, caplog):
+    signed_url = "https://upload.test/file?signature=do-not-log"
+
+    def fail_request(*args, **kwargs):
+        raise URLError(socket.timeout("timed out"))
+
+    monkeypatch.setattr(mineru, "urlopen", fail_request)
+
+    with pytest.raises(mineru.MineruError, match="PDF upload \\(TimeoutError\\)") as error:
+        mineru._read_url(
+            Request(signed_url),
+            timeout=1,
+            operation="PDF upload",
+        )
+
+    assert "do-not-log" not in str(error.value)
+    assert "do-not-log" not in caplog.text
 
 
 def test_archive_rejects_missing_legacy_pdf_info():

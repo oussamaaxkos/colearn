@@ -1085,7 +1085,7 @@ COMMIT;
 
 [backend/build_tree.py]: Added MinerU PDF-tree construction with ordered blocks, nested title sections, chart children, document-wide neighboring text, metadata preservation, validation, and an outline CLI.
 
-[backend/mineru.py]: Added MinerU API-token batch parsing, result polling, ZIP extraction, legacy pdf_info JSON selection, image collection, and explicit API/format errors.
+[backend/mineru.py]: Added MinerU API-token batch parsing, result polling, ZIP extraction, legacy pdf_info JSON selection, image collection, explicit API/format errors, and safe stage-specific network diagnostics.
 
 [backend/main.py]: Replaced direct PDF text extraction with MinerU parsing, validated tree creation, image storage, and document-tree indexing.
 
@@ -1095,7 +1095,7 @@ COMMIT;
 
 [backend/tests/test_build_tree.py]: Added ordering, nested-section, chart-child, cross-page neighbor, textless-block, and metadata-validation coverage.
 
-[backend/tests/test_mineru.py]: Added MinerU upload/poll/archive extraction, missing-token, and unsupported-output-schema coverage.
+[backend/tests/test_mineru.py]: Added MinerU upload/poll/archive extraction, missing-token, unsupported-output-schema, and signed-URL-safe network diagnostics coverage.
 
 [backend/tests/test_pdf_storage.py]: Added coverage for storing and cleaning image assets with their source PDF.
 

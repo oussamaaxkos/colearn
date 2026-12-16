@@ -1,5 +1,6 @@
 import io
 import json
+import logging
 import os
 import time
 import zipfile
@@ -13,20 +14,33 @@ API_BASE_URL = "https://mineru.net/api/v4"
 POLL_INTERVAL_SECONDS = 2
 POLL_TIMEOUT_SECONDS = 900
 IMAGE_EXTENSIONS = {".bmp", ".gif", ".jpeg", ".jpg", ".png", ".svg", ".webp"}
+logger = logging.getLogger(__name__)
 
 
 class MineruError(RuntimeError):
     pass
 
 
-def _read_url(request, timeout):
+def _read_url(request, timeout, operation):
     try:
         with urlopen(request, timeout=timeout) as response:
             return response.read()
     except HTTPError as error:
-        raise MineruError(f"MinerU request failed with HTTP {error.code}") from error
+        raise MineruError(
+            f"MinerU {operation} failed with HTTP {error.code}"
+        ) from error
     except (URLError, TimeoutError, OSError) as error:
-        raise MineruError("Could not communicate with the MinerU service") from error
+        reason = error.reason if isinstance(error, URLError) else error
+        reason_type = type(reason).__name__
+        logger.warning(
+            "MinerU %s failed (%s): %s",
+            operation,
+            reason_type,
+            str(reason)[:200],
+        )
+        raise MineruError(
+            f"Could not communicate with MinerU during {operation} ({reason_type})"
+        ) from error
 
 
 def _api_json(method, url, token, body=None):
@@ -39,7 +53,7 @@ def _api_json(method, url, token, body=None):
         headers["Content-Type"] = "application/json"
         data = json.dumps(body).encode("utf-8")
     request = Request(url, data=data, headers=headers, method=method)
-    response = _read_url(request, timeout=60)
+    response = _read_url(request, timeout=60, operation="API request")
     try:
         payload = json.loads(response)
     except json.JSONDecodeError as error:
@@ -182,8 +196,12 @@ def parse_pdf(file, filename):
         raise MineruError("MinerU did not provide an upload URL")
 
     upload_request = Request(upload_urls[0], data=pdf_bytes, method="PUT")
-    _read_url(upload_request, timeout=180)
+    _read_url(upload_request, timeout=180, operation="PDF upload")
     archive_url = _poll_result(batch_id, data_id, filename, token)
     archive_request = Request(archive_url, method="GET")
-    archive_bytes = _read_url(archive_request, timeout=180)
+    archive_bytes = _read_url(
+        archive_request,
+        timeout=180,
+        operation="result archive download",
+    )
     return _archive_contents(archive_bytes)
