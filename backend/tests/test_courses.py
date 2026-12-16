@@ -509,6 +509,73 @@ def test_section_search_uses_bm25_only_for_courses_in_joined_sections(main_modul
     }
 
 
+def test_unique_explicit_course_name_overrides_uncertain_llm_ranking(main_module, monkeypatch):
+    connection = FakeConnection()
+    connection.eligible_courses = [
+        {
+            "id": 7,
+            "title": "PythonDSE",
+            "module_name": "Software engineer",
+            "major_name": "DSE",
+        },
+        {
+            "id": 8,
+            "title": "JavaDSE",
+            "module_name": "Software engineer",
+            "major_name": "DSE",
+        },
+        {
+            "id": 9,
+            "title": "C++DSE",
+            "module_name": "Software engineer",
+            "major_name": "DSE",
+        },
+    ]
+    searched_courses = []
+    monkeypatch.setattr(main_module, "connect", lambda: connection)
+    monkeypatch.setattr(
+        main_module,
+        "rank_course_candidates",
+        lambda *args, **kwargs: [
+            {"course_id": 7, "bm25_score": 2.0, "evidence": "Python variables"},
+            {"course_id": 8, "bm25_score": 1.8, "evidence": "Java variables"},
+            {"course_id": 9, "bm25_score": 1.7, "evidence": "C++ variables"},
+        ],
+    )
+    monkeypatch.setattr(
+        main_module,
+        "rerank_course_candidates",
+        lambda *args: pytest.fail("A unique explicit course-name match is decisive"),
+    )
+    monkeypatch.setattr(
+        main_module,
+        "search_chunks",
+        lambda course_id, query: (
+            searched_courses.append(course_id) or ["Python variable extract"]
+        ),
+    )
+    monkeypatch.setattr(
+        main_module,
+        "give_hint",
+        lambda question, chunks, history: {
+            "answer": "A variable stores a value.",
+            "suggest_teacher": False,
+            "suggestion_reason": "",
+        },
+    )
+
+    result = main_module.ask_across_sections(
+        main_module.SectionSearchQuestionIn(
+            question="In python how to declare a variable?"
+        ),
+        {"sub": "9", "role": "student"},
+    )
+
+    assert searched_courses == [7]
+    assert result["course_id"] == 7
+    assert result["course_title"] == "PythonDSE"
+
+
 def test_section_search_asks_student_when_llm_ranking_is_not_confident(main_module, monkeypatch):
     connection = FakeConnection()
     connection.eligible_courses = [
@@ -549,7 +616,7 @@ def test_section_search_asks_student_when_llm_ranking_is_not_confident(main_modu
     )
 
     result = main_module.ask_across_sections(
-        main_module.SectionSearchQuestionIn(question="Explain databases"),
+        main_module.SectionSearchQuestionIn(question="Explain this topic"),
         {"sub": "9", "role": "student"},
     )
 
