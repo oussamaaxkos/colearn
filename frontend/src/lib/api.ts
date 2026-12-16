@@ -61,6 +61,7 @@ export type Answer = {
   answer: string;
   suggest_teacher: boolean;
   suggestion_reason: string;
+  conversation_id: number;
 };
 export type SectionSearchAnswer = Answer & {
   course_id: number;
@@ -86,6 +87,17 @@ export type AdminStudent = {
 export type Message = {
   id: number; question: string; answer: string; needs_help: boolean;
   teacher_reply: string | null; email?: string | null; approved?: boolean;
+  conversation_id?: number | null; course_id?: number; course_title?: string;
+  module_name?: string; major_name?: string;
+};
+export type Conversation = {
+  id: number;
+  title: string;
+  updated_at: string;
+  course_id: number | null;
+  course_title: string | null;
+  module_name: string | null;
+  major_name: string | null;
 };
 export type Student = {
   id: number; email: string; majors: string[]; sections: string[];
@@ -229,23 +241,43 @@ export async function getCoursePdf(courseId: number): Promise<Blob> {
 }
 
 // student
-export const askQuestion = (courseId: number, question: string) =>
-  request<Answer>(`/courses/${courseId}/ask`, post({ question }));
-export const askAcrossSections = (question: string, contextCourseId?: number) =>
+export const askQuestion = (
+  courseId: number,
+  question: string,
+  conversationId?: number | null,
+) =>
+  request<Answer>(
+    `/courses/${courseId}/ask`,
+    post({ question, ...(conversationId ? { conversation_id: conversationId } : {}) }),
+  );
+export const askAcrossSections = (question: string, conversationId?: number | null) =>
   request<SectionSearchAnswer>(
     "/student/ask",
     post({
       question,
-      ...(contextCourseId ? { context_course_id: contextCourseId } : {}),
+      ...(conversationId ? { conversation_id: conversationId } : {}),
     }),
   );
-export const requestTeacherHelp = (courseId: number, question: string) =>
-  request<{ id: number; answer: string; needs_help: boolean }>(
+export const requestTeacherHelp = (
+  courseId: number,
+  question: string,
+  conversationId?: number | null,
+) =>
+  request<{
+    id: number;
+    answer: string;
+    needs_help: boolean;
+    conversation_id: number;
+  }>(
     `/courses/${courseId}/help`,
-    post({ question }),
+    post({ question, ...(conversationId ? { conversation_id: conversationId } : {}) }),
   );
 export const askTeacher = (messageId: number) =>
   request(`/messages/${messageId}/help`, { method: "POST" });
+export const getStudentConversations = () =>
+  request<Conversation[]>("/student/conversations");
+export const getConversationMessages = (conversationId: number) =>
+  request<Message[]>(`/student/conversations/${conversationId}/messages`);
 export const getMyMessages = (courseId: number) =>
   request<Message[]>(`/courses/${courseId}/my-messages`);
 

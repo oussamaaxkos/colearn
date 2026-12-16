@@ -8,9 +8,11 @@ import {
   askTeacher,
   Answer,
   Course,
+  Conversation,
+  getConversationMessages,
   getCoursePdf,
   getCourses,
-  getMyMessages,
+  getStudentConversations,
   joinSection,
   Message,
   requestTeacherHelp,
@@ -35,6 +37,8 @@ function isSectionSearchAnswer(
 export default function StudentPage() {
   const [courses, setCourses] = useState<Course[]>([]);
   const [courseId, setCourseId] = useState(0);
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [activeConversationId, setActiveConversationId] = useState<number | null>(null);
   const [askMode, setAskMode] = useState<"course" | "sections">("course");
   const [searchMatch, setSearchMatch] = useState<{
     courseId: number;
@@ -43,7 +47,7 @@ export default function StudentPage() {
     major: string;
   } | null>(null);
   const [messageState, setMessageState] = useState<{
-    courseId: number;
+    conversationId: number;
     items: Message[];
   } | null>(null);
   const [pdfDocument, setPdfDocument] = useState<{ courseId: number; url: string } | null>(null);
@@ -57,7 +61,9 @@ export default function StudentPage() {
   const chatRef = useRef<HTMLElement>(null);
   const pdfUrls = useRef(new Map<number, string>());
 
-  const items = messageState?.courseId === courseId ? messageState.items : [];
+  const items = messageState?.conversationId === activeConversationId
+    ? messageState.items
+    : [];
   const pdfUrl = pdfDocument?.courseId === courseId ? pdfDocument.url : null;
   const currentPdfError = pdfError?.courseId === courseId ? pdfError.message : "";
 
@@ -66,15 +72,30 @@ export default function StudentPage() {
     setBusy(false);
   }, []);
 
-  const reload = async (targetCourseId = courseId) => {
-    const messages = await getMyMessages(targetCourseId);
-    setMessageState({ courseId: targetCourseId, items: messages });
+  const reload = async (targetConversationId = activeConversationId) => {
+    if (targetConversationId === null) return;
+    const [messages, threadList] = await Promise.all([
+      getConversationMessages(targetConversationId),
+      getStudentConversations(),
+    ]);
+    setMessageState({ conversationId: targetConversationId, items: messages });
+    setConversations(threadList);
   };
 
   useEffect(() => {
     getCourses().then((list) => {
       setCourses(list);
-      if (list[0]) setCourseId(list[0].id);
+      setCourseId((current) => current || list[0]?.id || 0);
+    }).catch(showError);
+  }, [showError]);
+
+  useEffect(() => {
+    getStudentConversations().then((list) => {
+      setConversations(list);
+      if (list[0]) {
+        setActiveConversationId(list[0].id);
+        if (list[0].course_id) setCourseId(list[0].course_id);
+      }
     }).catch(showError);
   }, [showError]);
 
@@ -113,16 +134,20 @@ export default function StudentPage() {
   }, []);
 
   useEffect(() => {
-    if (!courseId) return;
+    if (activeConversationId === null) return;
     const refresh = () => {
-      getMyMessages(courseId)
-        .then((messages) => setMessageState({ courseId, items: messages }))
+      getConversationMessages(activeConversationId)
+        .then((messages) => {
+          setMessageState({ conversationId: activeConversationId, items: messages });
+          return getStudentConversations();
+        })
+        .then(setConversations)
         .catch(showError);
     };
     refresh();
     const timer = setInterval(refresh, 5000);
     return () => clearInterval(timer);
-  }, [courseId, showError]);
+  }, [activeConversationId, showError]);
 
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -135,8 +160,9 @@ export default function StudentPage() {
     setStatus("Thinking...");
     try {
       const result = askMode === "sections"
-        ? await askAcrossSections(question, searchMatch?.courseId)
-        : await askQuestion(targetCourseId, question);
+        ? await askAcrossSections(question, activeConversationId)
+        : await askQuestion(targetCourseId, question, activeConversationId);
+      setActiveConversationId(result.conversation_id);
       if (isSectionSearchAnswer(result)) {
         setCourseId(result.course_id);
         setSearchMatch({
@@ -153,7 +179,7 @@ export default function StudentPage() {
           ? { messageId: result.id, reason: result.suggestion_reason }
           : null,
       );
-      await reload(isSectionSearchAnswer(result) ? result.course_id : targetCourseId);
+      await reload(result.conversation_id);
       form.reset();
       setStatus(
         isSectionSearchAnswer(result)
@@ -177,13 +203,15 @@ export default function StudentPage() {
       const result = await askQuestion(
         targetCourseId,
         `Please explain this selected passage from the course PDF in simple terms:\n\n${passage}`,
+        activeConversationId,
       );
+      setActiveConversationId(result.conversation_id);
       setTeacherSuggestion(
         result.suggest_teacher
           ? { messageId: result.id, reason: result.suggestion_reason }
           : null,
       );
-      await reload(targetCourseId);
+      await reload(result.conversation_id);
       setStatus("");
     } catch (error) {
       showError(toError(error));
@@ -199,11 +227,13 @@ export default function StudentPage() {
     setStatus("Sending the selected passage to your teacher...");
     chatRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
     try {
-      await requestTeacherHelp(
+      const result = await requestTeacherHelp(
         targetCourseId,
         `I need help understanding this selected passage:\n\n${passage}`,
+        activeConversationId,
       );
-      await reload(targetCourseId);
+      setActiveConversationId(result.conversation_id);
+      await reload(result.conversation_id);
       setStatus("Your teacher has been notified.");
     } catch (error) {
       showError(toError(error));
@@ -240,6 +270,31 @@ export default function StudentPage() {
   function declineTeacherSuggestion() {
     setTeacherSuggestion(null);
     setStatus("Teacher suggestion declined.");
+  }
+
+  function startNewConversation() {
+    setActiveConversationId(null);
+    setSearchMatch(null);
+    setTeacherSuggestion(null);
+    setStatus("New conversation started.");
+  }
+
+  function selectConversation(conversationId: number | null) {
+    setActiveConversationId(conversationId);
+    setTeacherSuggestion(null);
+    const conversation = conversations.find((item) => item.id === conversationId);
+    if (conversation?.course_id) setCourseId(conversation.course_id);
+    if (conversation?.course_title) {
+      setSearchMatch({
+        courseId: conversation.course_id ?? courseId,
+        title: conversation.course_title,
+        module: conversation.module_name ?? "",
+        major: conversation.major_name ?? "",
+      });
+    } else {
+      setSearchMatch(null);
+    }
+    setStatus("");
   }
 
   async function join(event: FormEvent<HTMLFormElement>) {
@@ -344,7 +399,33 @@ export default function StudentPage() {
             ref={chatRef}
             className="flex min-h-[65vh] flex-col gap-2 xl:h-[calc(100vh-18rem)] xl:min-h-[480px]"
           >
-            <h2 className="font-semibold">Conversation</h2>
+            <div className="flex items-center gap-2">
+              <h2 className="font-semibold">Conversation</h2>
+              <select
+                value={activeConversationId ?? ""}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  selectConversation(value ? Number(value) : null);
+                }}
+                aria-label="Conversation history"
+                className="min-w-0 flex-1 rounded border p-2 text-sm"
+              >
+                <option value="">New conversation</option>
+                {conversations.map((conversation) => (
+                  <option key={conversation.id} value={conversation.id}>
+                    {conversation.title}
+                    {conversation.course_title ? ` — ${conversation.course_title}` : ""}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={startNewConversation}
+                className="shrink-0 rounded border px-3 py-2 text-sm"
+              >
+                New chat
+              </button>
+            </div>
             {teacherSuggestion && (
               <div className="rounded border border-amber-500 bg-amber-950/20 p-3">
                 <p className="font-semibold">I think a teacher could help</p>
@@ -389,6 +470,11 @@ export default function StudentPage() {
               )}
               {items.map((item) => (
                 <article key={item.id} className="rounded border p-3">
+                  {item.course_title && (
+                    <p className="mb-1 text-xs opacity-60">
+                      {item.major_name} / {item.module_name} / {item.course_title}
+                    </p>
+                  )}
                   <p className="font-semibold">{item.question}</p>
                   <p className="my-2 whitespace-pre-wrap">{item.answer}</p>
                   {item.teacher_reply && (
