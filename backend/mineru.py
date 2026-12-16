@@ -9,6 +9,8 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
+import requests
+
 
 API_BASE_URL = "https://mineru.net/api/v4"
 POLL_INTERVAL_SECONDS = 2
@@ -62,6 +64,24 @@ def _api_json(method, url, token, body=None):
         message = payload.get("msg", "Unknown MinerU error") if isinstance(payload, dict) else ""
         raise MineruError(f"MinerU rejected the parsing request: {message}")
     return payload.get("data")
+
+
+def _upload_pdf(upload_url, file):
+    file.seek(0)
+    try:
+        response = requests.put(upload_url, data=file, timeout=180)
+        response.raise_for_status()
+    except requests.HTTPError as error:
+        status = error.response.status_code if error.response is not None else "unknown"
+        raise MineruError(f"MinerU PDF upload failed with HTTP {status}") from error
+    except (requests.RequestException, OSError, TimeoutError) as error:
+        logger.warning(
+            "MinerU PDF upload failed (%s)",
+            type(error).__name__,
+        )
+        raise MineruError(
+            f"Could not communicate with MinerU during PDF upload ({type(error).__name__})"
+        ) from error
 
 
 def _safe_filename(filename):
@@ -159,9 +179,9 @@ def parse_pdf(file, filename):
     if not token:
         raise MineruError("MINERU_API is not configured")
     filename = _safe_filename(filename)
-    file.seek(0)
-    pdf_bytes = file.read()
-    if not pdf_bytes:
+    file.seek(0, 2)
+    file_size = file.tell()
+    if file_size <= 0:
         raise MineruError("The uploaded PDF is empty")
 
     data_id = uuid4().hex
@@ -195,8 +215,7 @@ def parse_pdf(file, filename):
     ):
         raise MineruError("MinerU did not provide an upload URL")
 
-    upload_request = Request(upload_urls[0], data=pdf_bytes, method="PUT")
-    _read_url(upload_request, timeout=180, operation="PDF upload")
+    _upload_pdf(upload_urls[0], file)
     archive_url = _poll_result(batch_id, data_id, filename, token)
     archive_request = Request(archive_url, method="GET")
     archive_bytes = _read_url(

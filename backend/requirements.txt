@@ -5,6 +5,7 @@ pypdf
 neo4j
 fastembed
 groq
+requests
 bcrypt
 pyjwt
 minio

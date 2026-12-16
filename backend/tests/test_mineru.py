@@ -23,6 +23,11 @@ class FakeResponse:
         return self.content
 
 
+class FakeUploadResponse:
+    def raise_for_status(self):
+        return None
+
+
 def _result_archive():
     output = BytesIO()
     with zipfile.ZipFile(output, "w") as archive:
@@ -36,18 +41,17 @@ def _result_archive():
 
 def test_parse_pdf_uploads_polls_and_returns_legacy_json_and_images(monkeypatch):
     archive = _result_archive()
-    requests = []
+    api_requests = []
     data_id = []
+    upload = {}
 
     def fake_urlopen(request, timeout):
-        requests.append((request, timeout))
+        api_requests.append((request, timeout))
         if request.full_url.endswith("/file-urls/batch"):
             data_id.append(json.loads(request.data)["files"][0]["data_id"])
             return FakeResponse(
                 b'{"code":0,"data":{"batch_id":"batch-1","file_urls":["https://upload.test/pdf"]}}'
             )
-        if request.full_url == "https://upload.test/pdf":
-            return FakeResponse(b"")
         if request.full_url.endswith("/extract-results/batch/batch-1"):
             return FakeResponse(
                 json.dumps(
@@ -69,17 +73,43 @@ def test_parse_pdf_uploads_polls_and_returns_legacy_json_and_images(monkeypatch)
             return FakeResponse(archive)
         pytest.fail(f"Unexpected MinerU request: {request.full_url}")
 
+    def fake_put(url, data, timeout):
+        upload.update({"url": url, "content": data.read(), "timeout": timeout})
+        return FakeUploadResponse()
+
     monkeypatch.setenv("MINERU_API", "test-token")
     monkeypatch.setattr(mineru, "urlopen", fake_urlopen)
+    monkeypatch.setattr(mineru.requests, "put", fake_put)
     monkeypatch.setattr(mineru, "POLL_INTERVAL_SECONDS", 0)
 
     result, images = mineru.parse_pdf(BytesIO(b"%PDF-1.7"), r"C:\uploads\course.pdf")
 
     assert result == {"pdf_info": [{"preproc_blocks": []}]}
     assert images == {"images/page-1.png": b"image"}
-    assert requests[0][0].get_header("Authorization") == "Bearer test-token"
-    assert requests[1][0].get_method() == "PUT"
-    assert requests[1][0].data == b"%PDF-1.7"
+    assert api_requests[0][0].get_header("Authorization") == "Bearer test-token"
+    assert upload == {
+        "url": "https://upload.test/pdf",
+        "content": b"%PDF-1.7",
+        "timeout": 180,
+    }
+
+
+def test_pdf_upload_reports_network_error_without_signed_url(monkeypatch, caplog):
+    def fail_upload(*args, **kwargs):
+        raise mineru.requests.ConnectionError(
+            "Broken pipe for https://upload.test/file?signature=do-not-log"
+        )
+
+    monkeypatch.setattr(mineru.requests, "put", fail_upload)
+
+    with pytest.raises(mineru.MineruError, match="during PDF upload") as error:
+        mineru._upload_pdf(
+            "https://upload.test/file?signature=do-not-log",
+            BytesIO(b"%PDF-1.7"),
+        )
+
+    assert "do-not-log" not in str(error.value)
+    assert "do-not-log" not in caplog.text
 
 
 def test_parse_pdf_requires_api_token(monkeypatch):
