@@ -36,6 +36,7 @@ class FakeConnection:
         self.exists = exists
         self.queries = []
         self.recent_messages = []
+        self.eligible_courses = []
 
     def __enter__(self):
         return self
@@ -57,6 +58,8 @@ class FakeConnection:
             return FakeResult({"exists": 1} if self.has_messages else None)
         if query.startswith("SELECT question, CASE"):
             return FakeResult(rows=self.recent_messages)
+        if query.startswith("SELECT DISTINCT c.id, c.title, m.name AS module_name"):
+            return FakeResult(rows=self.eligible_courses)
         if query.startswith("SELECT level FROM courses"):
             return FakeResult({"level": 3})
         if query.startswith("SELECT COUNT(*) AS total"):
@@ -359,3 +362,92 @@ def test_short_student_follow_up_reuses_recent_course_context(main_module, monke
         "suggest_teacher": True,
         "suggestion_reason": "The student repeated a clarification request.",
     }
+
+
+def test_section_search_uses_bm25_only_for_courses_in_joined_sections(main_module, monkeypatch):
+    connection = FakeConnection()
+    connection.eligible_courses = [
+        {
+            "id": 7,
+            "title": "Python Basics",
+            "module_name": "Programming",
+            "major_name": "Computer Science",
+        },
+        {
+            "id": 8,
+            "title": "Databases",
+            "module_name": "Data",
+            "major_name": "Computer Science",
+        },
+    ]
+    searched_course_ids = []
+    monkeypatch.setattr(main_module, "connect", lambda: connection)
+    monkeypatch.setattr(
+        main_module,
+        "select_course_bm25",
+        lambda course_ids, query: (
+            searched_course_ids.append((course_ids, query)) or 7
+        ),
+    )
+    monkeypatch.setattr(
+        main_module,
+        "search_chunks",
+        lambda course_id, query: ["Python print separator extract"],
+    )
+    monkeypatch.setattr(
+        main_module,
+        "give_hint",
+        lambda question, chunks, history: {
+            "answer": "The separator goes between printed values.",
+            "suggest_teacher": False,
+            "suggestion_reason": "",
+        },
+    )
+
+    result = main_module.ask_across_sections(
+        main_module.SectionSearchQuestionIn(question="How does print sep work?"),
+        {"sub": "9", "role": "student"},
+    )
+
+    eligible_query, eligible_parameters = next(
+        (query, parameters)
+        for query, parameters in connection.queries
+        if query.startswith("SELECT DISTINCT c.id, c.title, m.name AS module_name")
+    )
+    assert "JOIN section_students ss ON ss.section_id = s.id" in eligible_query
+    assert "WHERE ss.student_id = %s AND c.pdf_status = 'indexed'" in eligible_query
+    assert eligible_parameters == (9,)
+    assert searched_course_ids == [([7, 8], "How does print sep work?")]
+    assert result == {
+        "id": 88,
+        "answer": "The separator goes between printed values.",
+        "suggest_teacher": False,
+        "suggestion_reason": "",
+        "course_id": 7,
+        "course_title": "Python Basics",
+        "module_name": "Programming",
+        "major_name": "Computer Science",
+    }
+
+
+def test_section_search_rejects_questions_without_a_matching_pdf(main_module, monkeypatch):
+    connection = FakeConnection()
+    connection.eligible_courses = [
+        {
+            "id": 7,
+            "title": "Python Basics",
+            "module_name": "Programming",
+            "major_name": "Computer Science",
+        },
+    ]
+    monkeypatch.setattr(main_module, "connect", lambda: connection)
+    monkeypatch.setattr(main_module, "select_course_bm25", lambda course_ids, query: None)
+
+    with pytest.raises(HTTPException) as error:
+        main_module.ask_across_sections(
+            main_module.SectionSearchQuestionIn(question="Quantum astrophysics"),
+            {"sub": "9", "role": "student"},
+        )
+
+    assert error.value.status_code == 404
+    assert "No matching PDF" in error.value.detail

@@ -82,3 +82,39 @@ def test_get_course_pdf_object_key_reads_the_course_property(monkeypatch):
 
     assert rag.get_course_pdf_object_key(7) == "courses/7/course.pdf"
     assert driver.queries[0][1] == {"course_id": 7}
+
+
+def test_bm25_selects_the_course_with_the_best_matching_chunk():
+    documents = [
+        (7, "Python print sep controls the separator between printed values"),
+        (7, "Python functions and basic output"),
+        (8, "Database tables store rows and columns"),
+        (8, "SQL queries select rows from database tables"),
+    ]
+
+    assert rag._rank_course_documents("print sep separator", documents) == 7
+
+
+def test_bm25_returns_no_course_when_query_terms_do_not_match():
+    documents = [
+        (7, "Python print sep controls output"),
+        (8, "SQL database tables store data"),
+    ]
+
+    assert rag._rank_course_documents("quantum astrophysics", documents) is None
+
+
+def test_select_course_bm25_limits_neo4j_search_to_eligible_courses(monkeypatch):
+    driver = FakeDriver([
+        {"course_id": 7, "text": "Python print sep output"},
+        {"course_id": 8, "text": "SQL database table"},
+    ])
+    monkeypatch.setenv("NEO4J_PASSWORD", "test")
+    monkeypatch.setattr(rag.GraphDatabase, "driver", lambda *args, **kwargs: driver)
+
+    selected = rag.select_course_bm25([7, 8, 7], "print sep")
+
+    assert selected == 7
+    query, parameters = driver.queries[0]
+    assert "WHERE chunk.courseId IN $course_ids" in query
+    assert parameters == {"course_ids": [7, 8]}
