@@ -26,6 +26,14 @@ class FakeMinio:
     def remove_object(self, bucket, object_name):
         self.objects.pop((bucket, object_name), None)
 
+    def list_objects(self, bucket, prefix, recursive):
+        assert recursive
+        return [
+            type("StoredObject", (), {"object_name": object_name})
+            for stored_bucket, object_name in self.objects
+            if stored_bucket == bucket and object_name.startswith(prefix)
+        ]
+
 
 def configure_storage(monkeypatch, client):
     monkeypatch.setenv("MINIO_ENDPOINT", "minio:9000")
@@ -61,3 +69,24 @@ def test_get_and_delete_course_pdf_use_the_configured_bucket(monkeypatch):
     pdf_storage.delete_course_pdf(object_key)
 
     assert ("test-pdfs", object_key) not in client.objects
+
+
+def test_store_and_delete_course_pdf_assets_under_one_prefix(monkeypatch):
+    client = FakeMinio()
+    configure_storage(monkeypatch, client)
+    pdf_key = pdf_storage.store_course_pdf(23, BytesIO(b"pdf"), 3)
+
+    assets = pdf_storage.store_course_assets(
+        pdf_key,
+        {"images/page-1.png": b"image"},
+    )
+    image_key = assets["images/page-1.png"]
+    assert image_key == pdf_key.rsplit("/", 1)[0] + "/images/page-1.png"
+    assert client.objects[("test-pdfs", image_key)] == {
+        "data": b"image",
+        "content_type": "image/png",
+    }
+
+    pdf_storage.delete_course_pdf(pdf_key)
+
+    assert not any(key.startswith(pdf_key.rsplit("/", 1)[0] + "/") for _, key in client.objects)

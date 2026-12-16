@@ -20,6 +20,8 @@ from agent import (
 )
 from auth import router as auth_router, current_user, teacher_only
 from db import connect, init_db, log_event
+from build_tree import build_tree, validate_tree
+from mineru import MineruError, parse_pdf
 from organizations import (
     require_student,
     require_student_course,
@@ -33,14 +35,14 @@ from pdf_storage import (
     PdfStorageError,
     delete_course_pdf,
     get_course_pdf,
+    store_course_assets,
     store_course_pdf,
 )
 from policy import review_reason
 from rag import (
     delete_course_index,
     get_course_pdf_object_key,
-    index_chunks,
-    read_pdf_chunks,
+    index_document_tree,
     rank_course_candidates,
     search_chunks,
 )
@@ -248,14 +250,20 @@ def upload_pdf(course_id: int, file: UploadFile, user=Depends(teacher_only)):
         file.file.seek(0)
         if file_size <= 0:
             raise HTTPException(400, "The uploaded PDF is empty")
-        chunks = read_pdf_chunks(file.file)
-        if not chunks:
-            raise HTTPException(400, "No text found in this PDF")
+        input_json, image_assets = parse_pdf(file.file, file.filename or "")
+        tree = build_tree(input_json)
+        validate_tree(input_json, tree)
         old_pdf_object_key = get_course_pdf_object_key(course_id)
         pdf_object_key = store_course_pdf(course_id, file.file, file_size)
-        index_chunks(course_id, chunks, pdf_object_key)
+        store_course_assets(pdf_object_key, image_assets)
+        indexed_blocks = index_document_tree(
+            course_id,
+            tree,
+            pdf_object_key,
+            file.filename or "course.pdf",
+        )
         index_published = True
-    except Exception:
+    except Exception as error:
         if pdf_object_key and not index_published:
             try:
                 delete_course_pdf(pdf_object_key)
@@ -269,12 +277,16 @@ def upload_pdf(course_id: int, file: UploadFile, user=Depends(teacher_only)):
             conn.execute(
                 "UPDATE courses SET pdf_status = 'failed' WHERE id = %s", (course_id,)
             )
+        if isinstance(error, MineruError):
+            raise HTTPException(502, str(error)) from error
+        if isinstance(error, ValueError):
+            raise HTTPException(502, f"MinerU returned invalid document structure: {error}") from error
         raise
     with connect() as conn:
         course = conn.execute(
             "UPDATE courses SET pdf_status = 'indexed', indexed_chunks = %s "
             "WHERE id = %s RETURNING id",
-            (len(chunks), course_id),
+            (indexed_blocks, course_id),
         ).fetchone()
     if not course:
         raise HTTPException(404, "Course not found")
@@ -287,7 +299,7 @@ def upload_pdf(course_id: int, file: UploadFile, user=Depends(teacher_only)):
                 course_id,
                 exc_info=True,
             )
-    return {"chunks": len(chunks), "pdf_status": "indexed"}
+    return {"chunks": indexed_blocks, "pdf_status": "indexed"}
 
 
 @app.get("/courses/{course_id}/pdf")

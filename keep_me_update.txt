@@ -1082,3 +1082,31 @@ COMMIT;
 [README.md]: Documented direct selection for a unique explicit course-name match.
 
 [keep_me_update.txt]: Logged the explicit course-name match and its regression test.
+
+[backend/build_tree.py]: Added MinerU PDF-tree construction with ordered blocks, nested title sections, chart children, document-wide neighboring text, metadata preservation, validation, and an outline CLI.
+
+[backend/mineru.py]: Added MinerU API-token batch parsing, result polling, ZIP extraction, legacy pdf_info JSON selection, image collection, and explicit API/format errors.
+
+[backend/main.py]: Replaced direct PDF text extraction with MinerU parsing, validated tree creation, image storage, and document-tree indexing.
+
+[backend/rag.py]: Added structure-aware Neo4j document/page/block nodes, preserved tree and block metadata, block embeddings, vector retrieval, and BM25 over eligible document blocks.
+
+[backend/pdf_storage.py]: Store MinerU images beside each source PDF and delete the complete per-document MinIO prefix when replacing or deleting a PDF.
+
+[backend/tests/test_build_tree.py]: Added ordering, nested-section, chart-child, cross-page neighbor, textless-block, and metadata-validation coverage.
+
+[backend/tests/test_mineru.py]: Added MinerU upload/poll/archive extraction, missing-token, and unsupported-output-schema coverage.
+
+[backend/tests/test_pdf_storage.py]: Added coverage for storing and cleaning image assets with their source PDF.
+
+[backend/tests/test_rag.py]: Replaced chunk-index tests with document-tree persistence, metadata, non-text block, and embedding validation coverage.
+
+[backend/tests/test_courses.py]: Updated PDF upload lifecycle tests for MinerU parsing, MinIO image assets, and Neo4j document-tree indexing.
+
+[docker-compose.yml]: Forwarded the root .env MINERU_API token to the backend without embedding credentials.
+
+[.env.example]: Added placeholder MINERU_API and optional MINERU_LANGUAGE settings for local Compose configuration.
+
+[README.md]: Documented the MinerU/MinIO/Neo4j PDF pipeline and the required MinerU token configuration.
+
+[keep_me_update.txt]: Logged MinerU parsing, document-tree indexing, image storage, configuration, and regression tests.

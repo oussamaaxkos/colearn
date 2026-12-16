@@ -1,4 +1,7 @@
+import mimetypes
 import os
+from io import BytesIO
+from pathlib import PurePosixPath
 from typing import BinaryIO
 from uuid import uuid4
 
@@ -33,7 +36,7 @@ def _client_and_bucket():
 
 def store_course_pdf(course_id: int, file: BinaryIO, length: int) -> str:
     client, bucket = _client_and_bucket()
-    object_key = f"courses/{course_id}/{uuid4().hex}.pdf"
+    object_key = f"courses/{course_id}/{uuid4().hex}/source.pdf"
     try:
         if not client.bucket_exists(bucket):
             try:
@@ -54,6 +57,29 @@ def store_course_pdf(course_id: int, file: BinaryIO, length: int) -> str:
     return object_key
 
 
+def store_course_assets(pdf_object_key: str, assets: dict[str, bytes]) -> dict[str, str]:
+    client, bucket = _client_and_bucket()
+    folder = pdf_object_key.rsplit("/", 1)[0]
+    stored_assets = {}
+    try:
+        for relative_path, content in assets.items():
+            path = PurePosixPath(relative_path.replace("\\", "/"))
+            if path.is_absolute() or not path.parts or ".." in path.parts:
+                raise PdfStorageError("MinerU returned an unsafe image path")
+            object_key = f"{folder}/{path.as_posix()}"
+            client.put_object(
+                bucket,
+                object_key,
+                BytesIO(content),
+                len(content),
+                content_type=mimetypes.guess_type(path.name)[0] or "application/octet-stream",
+            )
+            stored_assets[relative_path] = object_key
+    except (MinioException, HTTPError, OSError) as error:
+        raise PdfStorageError("Could not save MinerU images to MinIO") from error
+    return stored_assets
+
+
 def get_course_pdf(object_key: str):
     client, bucket = _client_and_bucket()
     try:
@@ -69,7 +95,12 @@ def get_course_pdf(object_key: str):
 def delete_course_pdf(object_key: str):
     client, bucket = _client_and_bucket()
     try:
-        client.remove_object(bucket, object_key)
+        if object_key.endswith("/source.pdf"):
+            prefix = object_key.rsplit("/", 1)[0] + "/"
+            for stored_object in client.list_objects(bucket, prefix=prefix, recursive=True):
+                client.remove_object(bucket, stored_object.object_name)
+        else:
+            client.remove_object(bucket, object_key)
     except S3Error as error:
         if error.code in {"NoSuchKey", "NoSuchObject"}:
             return

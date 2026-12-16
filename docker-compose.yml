@@ -14,6 +14,8 @@ services:
       MINIO_ACCESS_KEY: ${MINIO_ROOT_USER}
       MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD}
       MINIO_BUCKET: colearn-pdfs
+      MINERU_API: ${MINERU_API:-}
+      MINERU_LANGUAGE: ${MINERU_LANGUAGE:-en}
     volumes:
       - ./backend:/app
       - models:/models

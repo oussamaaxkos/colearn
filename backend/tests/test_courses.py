@@ -97,6 +97,22 @@ class FakeConnection:
         return FakeResult(None)
 
 
+def mineru_input():
+    return {
+        "pdf_info": [
+            {
+                "preproc_blocks": [
+                    {
+                        "index": 0,
+                        "type": "text",
+                        "lines": [{"spans": [{"content": "MinerU block"}]}],
+                    }
+                ]
+            }
+        ]
+    }
+
+
 def test_delete_course_refuses_to_delete_student_history(main_module, monkeypatch):
     connection = FakeConnection(has_messages=True)
     deleted_indexes = []
@@ -177,7 +193,9 @@ def test_pdf_upload_publishes_new_object_then_removes_old_one(main_module, monke
     published = []
     deleted = []
     monkeypatch.setattr(main_module, "connect", lambda: connection)
-    monkeypatch.setattr(main_module, "read_pdf_chunks", lambda file: ["chunk"])
+    monkeypatch.setattr(
+        main_module, "parse_pdf", lambda file, filename: (mineru_input(), {"image.png": b"image"})
+    )
     monkeypatch.setattr(main_module, "get_course_pdf_object_key", lambda course_id: "old.pdf")
     monkeypatch.setattr(
         main_module,
@@ -186,8 +204,15 @@ def test_pdf_upload_publishes_new_object_then_removes_old_one(main_module, monke
     )
     monkeypatch.setattr(
         main_module,
-        "index_chunks",
-        lambda course_id, chunks, key: published.append((course_id, chunks, key)),
+        "store_course_assets",
+        lambda key, assets: published.append(("assets", key, assets)),
+    )
+    monkeypatch.setattr(
+        main_module,
+        "index_document_tree",
+        lambda course_id, tree, key, filename: (
+            published.append((course_id, tree, key, filename)) or 1
+        ),
     )
     monkeypatch.setattr(main_module, "delete_course_pdf", deleted.append)
 
@@ -198,7 +223,10 @@ def test_pdf_upload_publishes_new_object_then_removes_old_one(main_module, monke
     )
 
     assert result == {"chunks": 1, "pdf_status": "indexed"}
-    assert published == [(7, ["chunk"], "new.pdf")]
+    assert published[0] == ("assets", "new.pdf", {"image.png": b"image"})
+    assert published[1][0] == 7
+    assert published[1][2:] == ("new.pdf", "course.pdf")
+    assert published[1][1]["children"][0]["children"][0]["text"] == "MinerU block"
     assert deleted == ["old.pdf"]
 
 
@@ -206,14 +234,17 @@ def test_failed_pdf_replacement_keeps_old_object(main_module, monkeypatch):
     connection = FakeConnection()
     deleted = []
     monkeypatch.setattr(main_module, "connect", lambda: connection)
-    monkeypatch.setattr(main_module, "read_pdf_chunks", lambda file: ["chunk"])
+    monkeypatch.setattr(
+        main_module, "parse_pdf", lambda file, filename: (mineru_input(), {})
+    )
     monkeypatch.setattr(main_module, "get_course_pdf_object_key", lambda course_id: "old.pdf")
     monkeypatch.setattr(main_module, "store_course_pdf", lambda *args: "new.pdf")
+    monkeypatch.setattr(main_module, "store_course_assets", lambda *args: {})
 
     def fail_index(*args):
         raise RuntimeError("index failed")
 
-    monkeypatch.setattr(main_module, "index_chunks", fail_index)
+    monkeypatch.setattr(main_module, "index_document_tree", fail_index)
     monkeypatch.setattr(main_module, "delete_course_pdf", deleted.append)
 
     with pytest.raises(RuntimeError, match="index failed"):
@@ -224,6 +255,27 @@ def test_failed_pdf_replacement_keeps_old_object(main_module, monkeypatch):
         )
 
     assert deleted == ["new.pdf"]
+    assert any("pdf_status = 'failed'" in query for query, _ in connection.queries)
+
+
+def test_pdf_upload_reports_mineru_errors_and_marks_index_failed(main_module, monkeypatch):
+    connection = FakeConnection()
+    monkeypatch.setattr(main_module, "connect", lambda: connection)
+
+    def fail_parse(*args):
+        raise main_module.MineruError("MinerU parsing timed out")
+
+    monkeypatch.setattr(main_module, "parse_pdf", fail_parse)
+
+    with pytest.raises(HTTPException) as error:
+        main_module.upload_pdf(
+            7,
+            UploadFile(filename="course.pdf", file=BytesIO(b"%PDF-1.7")),
+            {"sub": "1"},
+        )
+
+    assert error.value.status_code == 502
+    assert "MinerU parsing timed out" in error.value.detail
     assert any("pdf_status = 'failed'" in query for query, _ in connection.queries)
 
 

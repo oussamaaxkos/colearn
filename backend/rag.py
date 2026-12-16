@@ -1,3 +1,4 @@
+import json
 import os
 import re
 from collections import Counter, defaultdict
@@ -5,43 +6,111 @@ from math import log
 
 from fastembed import TextEmbedding
 from neo4j import GraphDatabase
-from pypdf import PdfReader
 
 MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 
-def read_pdf_chunks(file, size=400, overlap=50):
-    text = "\n".join(p.extract_text() or "" for p in PdfReader(file).pages).strip()
-    return [text[i:i + size] for i in range(0, len(text), size - overlap)]
 
-def index_chunks(course_id, chunks, pdf_object_key=None):
-    if not chunks:
-        raise ValueError("Cannot index an empty list of PDF chunks")
+def _document_nodes(tree):
+    rows = []
 
-    model = TextEmbedding(MODEL, cache_dir="/models")  # downloads the first time
-    embeddings = list(model.embed(chunks))
-    if len(embeddings) != len(chunks):
+    def add_node(node, parent_id, relation):
+        node_type = node["type"]
+        row = {
+            "id": node["id"],
+            "parent_id": parent_id,
+            "relation": relation,
+            "properties": {
+                "nodeType": node_type,
+                "text": node.get("text", ""),
+                "embedText": node.get("embed_text", ""),
+                "prevText": node.get("prev_text", ""),
+                "nextText": node.get("next_text", ""),
+                "metadataJson": json.dumps(node.get("metadata", {}), ensure_ascii=False),
+            },
+            "embedding_text": node.get("embed_text", "").strip(),
+        }
+        rows.append(row)
+        for child in node.get("children", []):
+            child_relation = "HAS_CHILD" if node_type == "chart" else "CONTAINS"
+            add_node(child, node["id"], child_relation)
+
+    for page in tree.get("children", []):
+        add_node(page, "document", "HAS_PAGE")
+    return rows
+
+
+def index_document_tree(course_id, tree, pdf_object_key, source_name):
+    nodes = _document_nodes(tree)
+    searchable_nodes = [node for node in nodes if node["embedding_text"]]
+    if searchable_nodes:
+        model = TextEmbedding(MODEL, cache_dir="/models")
+        embeddings = list(model.embed([node["embedding_text"] for node in searchable_nodes]))
+    else:
+        embeddings = []
+    if len(embeddings) != len(searchable_nodes):
         raise RuntimeError("Embedding model returned an unexpected number of vectors")
-    rows = [{"text": text, "embedding": vector.tolist()}
-            for text, vector in zip(chunks, embeddings)]
+    for node, vector in zip(searchable_nodes, embeddings):
+        node["properties"]["embedding"] = vector.tolist()
+
     auth = ("neo4j", os.environ["NEO4J_PASSWORD"])
     with GraphDatabase.driver("bolt://neo4j:7687", auth=auth) as driver:
         driver.execute_query("""
-            CREATE VECTOR INDEX chunk_embedding IF NOT EXISTS
-            FOR (c:Chunk) ON (c.embedding)
+            CREATE VECTOR INDEX document_block_embedding IF NOT EXISTS
+            FOR (b:DocumentBlock) ON (b.embedding)
             OPTIONS {indexConfig: {`vector.dimensions`: 384,
                                    `vector.similarity_function`: 'cosine'}}
         """)
         driver.execute_query("""
             MERGE (course:Course {id: $course_id})
-            SET course.pdfObjectKey = coalesce($pdf_object_key, course.pdfObjectKey)
+            SET course.pdfObjectKey = $pdf_object_key
             WITH course
-            OPTIONAL MATCH (old:Chunk {courseId: $course_id})
-            DETACH DELETE old
+            OPTIONAL MATCH (old_document:Document {courseId: $course_id})
+            DETACH DELETE old_document
             WITH DISTINCT course
-            UNWIND $rows AS row
-            CREATE (course)-[:HAS_CHUNK]->(:Chunk {
-                courseId: $course_id, text: row.text, embedding: row.embedding})
-        """, course_id=course_id, rows=rows, pdf_object_key=pdf_object_key)
+            OPTIONAL MATCH (old_node:DocumentNode {courseId: $course_id})
+            DETACH DELETE old_node
+            WITH DISTINCT course
+            OPTIONAL MATCH (old_chunk:Chunk {courseId: $course_id})
+            DETACH DELETE old_chunk
+            WITH DISTINCT course
+            CREATE (document:Document {
+                courseId: $course_id,
+                sourceName: $source_name,
+                treeJson: $tree_json
+            })
+            CREATE (course)-[:HAS_DOCUMENT]->(document)
+            WITH document
+            UNWIND $nodes AS row
+            CREATE (node:DocumentNode {courseId: $course_id, nodeId: row.id})
+            SET node += row.properties
+            FOREACH (_ IN CASE
+                WHEN row.properties.embedding IS NULL THEN [] ELSE [1] END |
+                SET node:DocumentBlock)
+            WITH document, row, node
+            OPTIONAL MATCH (parent:DocumentNode {
+                courseId: $course_id, nodeId: row.parent_id
+            })
+            FOREACH (_ IN CASE
+                WHEN parent IS NOT NULL AND row.relation = 'HAS_CHILD' THEN [1]
+                ELSE [] END |
+                CREATE (parent)-[:HAS_CHILD]->(node))
+            FOREACH (_ IN CASE
+                WHEN parent IS NOT NULL AND row.relation = 'CONTAINS' THEN [1]
+                ELSE [] END |
+                CREATE (parent)-[:CONTAINS]->(node))
+            FOREACH (_ IN CASE
+                WHEN row.relation = 'HAS_PAGE' THEN [1]
+                ELSE [] END |
+                CREATE (document)-[:HAS_PAGE]->(node))
+            RETURN count(node) AS node_count
+        """,
+            course_id=course_id,
+            pdf_object_key=pdf_object_key,
+            source_name=source_name,
+            tree_json=json.dumps(tree, ensure_ascii=False),
+            nodes=nodes,
+        )
+    return len(searchable_nodes)
 
 
 def get_course_pdf_object_key(course_id):
@@ -59,8 +128,14 @@ def delete_course_index(course_id):
     auth = ("neo4j", os.environ["NEO4J_PASSWORD"])
     with GraphDatabase.driver("bolt://neo4j:7687", auth=auth) as driver:
         driver.execute_query("""
-            OPTIONAL MATCH (old:Chunk {courseId: $course_id})
-            DETACH DELETE old
+            OPTIONAL MATCH (old_document:Document {courseId: $course_id})
+            DETACH DELETE old_document
+            WITH DISTINCT $course_id AS course_id
+            OPTIONAL MATCH (old_node:DocumentNode {courseId: course_id})
+            DETACH DELETE old_node
+            WITH DISTINCT course_id
+            OPTIONAL MATCH (old_chunk:Chunk {courseId: course_id})
+            DETACH DELETE old_chunk
             WITH DISTINCT $course_id AS course_id
             OPTIONAL MATCH (course:Course {id: course_id})
             DETACH DELETE course
@@ -73,8 +148,8 @@ def search_chunks(course_id, question, k=4):
     auth = ("neo4j", os.environ["NEO4J_PASSWORD"])
     with GraphDatabase.driver("bolt://neo4j:7687", auth=auth) as driver:
         records, _, _ = driver.execute_query("""
-            MATCH (:Course {id: $course_id})-[:HAS_CHUNK]->(c:Chunk)
-            RETURN c.text AS text
+            MATCH (c:DocumentBlock {courseId: $course_id})
+            RETURN c.embedText AS text
             ORDER BY vector.similarity.cosine(c.embedding, $vector) DESC
             LIMIT $k
         """, course_id=course_id, vector=vector, k=k)
@@ -185,9 +260,9 @@ def rank_course_candidates(course_ids, query, limit=5):
     auth = ("neo4j", os.environ["NEO4J_PASSWORD"])
     with GraphDatabase.driver("bolt://neo4j:7687", auth=auth) as driver:
         records, _, _ = driver.execute_query(
-            "MATCH (chunk:Chunk) "
-            "WHERE chunk.courseId IN $course_ids "
-            "RETURN chunk.courseId AS course_id, chunk.text AS text",
+            "MATCH (block:DocumentBlock) "
+            "WHERE block.courseId IN $course_ids "
+            "RETURN block.courseId AS course_id, block.embedText AS text",
             course_ids=eligible_course_ids,
         )
     documents = [(record["course_id"], record["text"]) for record in records]

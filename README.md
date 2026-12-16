@@ -6,7 +6,7 @@
 - [x] Provide a teacher dashboard with student activity, detail pages, and event history.
 - [x] Decode the role from the JWT, protect teacher/student route trees, clear expired sessions, and add logout.
 - [x] Add course rename and guarded deletion; preserve student history by refusing to delete courses with messages.
-- [x] Show PDF indexing status and chunk count; replace a course's Neo4j chunks safely and retain the prior index when indexing fails.
+- [x] Show PDF indexing status and indexed-block count; replace a course's Neo4j document tree safely and retain the prior index when indexing fails.
 - [x] Set up pytest and initial backend unit tests for policy, course management, and RAG indexing.
 - [x] Add the major → module → section database structure and place existing records in the Legacy hierarchy without deleting course or message history.
 - [x] Add teacher APIs to manage majors, modules, sections, instructors, and student rosters; students can enroll by expiring class code or teacher email assignment.
@@ -25,6 +25,7 @@
 - [x] Let the AI suggest teacher help after repeated confusion or human judgment needs; students must approve or decline before a help request is sent.
 - [x] Add a student mode that shortlists joined-section PDFs with BM25, auto-selects a unique explicit course-name match, otherwise uses LLM reranking and student confirmation when confidence is low.
 - [x] Add separate student conversation threads with selectable history, cross-course messages, per-message source labels, and one-time migration of older course conversations.
+- [x] Parse uploaded course PDFs through MinerU, preserve the page/section/block tree and original metadata in Neo4j, and store returned images alongside the PDF in MinIO.
 
 ## Remaining
 
@@ -58,12 +59,13 @@
 
 ### Document strategy and future learning tools
 
-- [ ] Define a document indexing strategy covering PDF validation, structure-aware chunking, page/source metadata, and re-indexing/version behavior.
+- [ ] Define a document indexing strategy covering PDF validation, structure-aware blocks, page/source metadata, and re-indexing/version behavior.
 - [ ] Build a concept graph in Neo4j in addition to the existing vector index.
 - [ ] Add exercises that can measure student progress without AI assistance.
 
 ### Setup and rollout
 
+- Set `MINERU_API` in the project-root `.env` before starting Docker Compose; MinerU parsing requires an API token. `MINERU_LANGUAGE` is optional and defaults to `en`.
 - [ ] Re-upload courses indexed before MinIO was added; those original PDF files were not retained.
 - [ ] Apply the account activation and email-verification migration in `script.sql`.
 - [ ] Set `ADMIN_EMAIL`, `ADMIN_PASSWORD`, and working SMTP settings in `backend/.env` before provisioning or activating accounts.

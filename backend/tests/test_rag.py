@@ -29,34 +29,74 @@ class FakeDriver:
         return self.records, None, None
 
 
-def test_index_chunks_replaces_existing_chunks_in_one_query(monkeypatch):
+def _document_tree(embed_text="replacement block"):
+    return {
+        "id": "document",
+        "type": "document",
+        "metadata": {},
+        "children": [
+            {
+                "id": "p0",
+                "type": "page",
+                "metadata": {"page_number": 0},
+                "children": [
+                    {
+                        "id": "p0_b0",
+                        "type": "text",
+                        "text": "replacement block",
+                        "embed_text": embed_text,
+                        "prev_text": "",
+                        "next_text": "",
+                        "metadata": {"index": 0},
+                        "children": [],
+                    }
+                ],
+            }
+        ],
+    }
+
+
+def test_index_document_tree_replaces_old_graph_and_saves_metadata(monkeypatch):
     driver = FakeDriver()
     monkeypatch.setenv("NEO4J_PASSWORD", "test")
     monkeypatch.setattr(rag, "TextEmbedding", lambda *args, **kwargs: FakeEmbeddingModel())
     monkeypatch.setattr(rag.GraphDatabase, "driver", lambda *args, **kwargs: driver)
 
-    rag.index_chunks(7, ["replacement chunk"], "courses/7/new.pdf")
+    count = rag.index_document_tree(
+        7, _document_tree(), "courses/7/new/source.pdf", "new.pdf"
+    )
 
     replacement_query, parameters = driver.queries[1]
-    assert "course.pdfObjectKey = coalesce($pdf_object_key, course.pdfObjectKey)" in replacement_query
+    assert "course.pdfObjectKey = $pdf_object_key" in replacement_query
+    assert "treeJson: $tree_json" in replacement_query
     assert "DETACH DELETE old" in replacement_query
-    assert "CREATE (course)-[:HAS_CHUNK]->(:Chunk" in replacement_query
+    assert "CREATE (course)-[:HAS_DOCUMENT]->(document)" in replacement_query
+    assert "SET node:DocumentBlock" in replacement_query
     assert parameters["course_id"] == 7
-    assert parameters["pdf_object_key"] == "courses/7/new.pdf"
-    assert parameters["rows"][0]["text"] == "replacement chunk"
+    assert parameters["pdf_object_key"] == "courses/7/new/source.pdf"
+    assert parameters["source_name"] == "new.pdf"
+    assert "metadataJson" in parameters["nodes"][1]["properties"]
+    assert count == 1
 
 
-def test_index_chunks_rejects_empty_input_before_connecting(monkeypatch):
-    def fail_if_connected(*args, **kwargs):
-        pytest.fail("Neo4j should not be contacted for empty input")
+def test_index_document_tree_stores_non_text_blocks_without_embedding(monkeypatch):
+    driver = FakeDriver()
 
-    monkeypatch.setattr(rag.GraphDatabase, "driver", fail_if_connected)
+    def fail_if_embedded(*args, **kwargs):
+        pytest.fail("TextEmbedding should not be created for an empty document")
 
-    with pytest.raises(ValueError, match="empty list"):
-        rag.index_chunks(7, [])
+    monkeypatch.setenv("NEO4J_PASSWORD", "test")
+    monkeypatch.setattr(rag, "TextEmbedding", fail_if_embedded)
+    monkeypatch.setattr(rag.GraphDatabase, "driver", lambda *args, **kwargs: driver)
+
+    assert rag.index_document_tree(
+        7, _document_tree(embed_text=""), "courses/7/new/source.pdf", "new.pdf"
+    ) == 0
+    assert len(driver.queries[1][1]["nodes"]) == 2
+    assert "embedding" not in driver.queries[1][1]["nodes"][1]["properties"]
 
 
-def test_index_chunks_rejects_incomplete_embeddings_before_replacing(monkeypatch):
+def test_index_document_tree_rejects_incomplete_embeddings_before_replacing(monkeypatch):
     class IncompleteEmbeddingModel:
         def embed(self, chunks):
             return iter(())
@@ -72,7 +112,9 @@ def test_index_chunks_rejects_incomplete_embeddings_before_replacing(monkeypatch
     monkeypatch.setattr(rag.GraphDatabase, "driver", fail_if_connected)
 
     with pytest.raises(RuntimeError, match="unexpected number"):
-        rag.index_chunks(7, ["chunk"])
+        rag.index_document_tree(
+            7, _document_tree(), "courses/7/new/source.pdf", "new.pdf"
+        )
 
 
 def test_get_course_pdf_object_key_reads_the_course_property(monkeypatch):
@@ -133,5 +175,5 @@ def test_select_course_bm25_limits_neo4j_search_to_eligible_courses(monkeypatch)
 
     assert selected == 7
     query, parameters = driver.queries[0]
-    assert "WHERE chunk.courseId IN $course_ids" in query
+    assert "WHERE block.courseId IN $course_ids" in query
     assert parameters == {"course_ids": [7, 8]}
