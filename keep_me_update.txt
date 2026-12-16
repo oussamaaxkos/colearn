@@ -1020,3 +1020,19 @@ COMMIT;
 [README.md]: Recorded student-approved AI-to-teacher escalation.
 
 [keep_me_update.txt]: Logged AI reasoning, student approval controls, API metadata, and tests.
+
+[backend/rag.py]: Added BM25 ranking across indexed course chunks, restricted to course IDs supplied from the student's joined sections.
+
+[backend/main.py]: Added a section-wide AI search endpoint that uses BM25 to select an eligible course PDF, retrieves vector chunks from that PDF, preserves course-scoped history, and returns source-course metadata.
+
+[backend/tests/test_rag.py]: Added BM25 ranking, no-match, and eligible-course filtering tests.
+
+[backend/tests/test_courses.py]: Added section-wide search endpoint coverage for enrolled-course scoping, source metadata, and no-match responses.
+
+[frontend/src/lib/api.ts]: Added typed section-wide search requests and source-course response data.
+
+[frontend/src/app/student/page.tsx]: Added a course-specific versus joined-sections search mode and show which PDF the cross-course answer came from.
+
+[README.md]: Recorded BM25 search over joined-section PDFs as completed student functionality.
+
+[keep_me_update.txt]: Logged BM25 course discovery, access scoping, source attribution, and test coverage.
