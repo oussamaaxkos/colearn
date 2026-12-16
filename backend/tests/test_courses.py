@@ -446,14 +446,26 @@ def test_section_search_uses_bm25_only_for_courses_in_joined_sections(main_modul
             "major_name": "Computer Science",
         },
     ]
-    searched_course_ids = []
+    ranked_course_ids = []
     monkeypatch.setattr(main_module, "connect", lambda: connection)
     monkeypatch.setattr(
         main_module,
-        "select_course_bm25",
-        lambda course_ids, query: (
-            searched_course_ids.append((course_ids, query)) or 7
+        "rank_course_candidates",
+        lambda course_ids, query, limit: (
+            ranked_course_ids.append((course_ids, query, limit))
+            or [
+                {"course_id": 7, "bm25_score": 2.5, "evidence": "Python print sep"},
+                {"course_id": 8, "bm25_score": 1.5, "evidence": "database"},
+            ]
         ),
+    )
+    monkeypatch.setattr(
+        main_module,
+        "rerank_course_candidates",
+        lambda query, candidates: [
+            {**candidates[0], "llm_score": 96},
+            {**candidates[1], "llm_score": 52},
+        ],
     )
     monkeypatch.setattr(
         main_module,
@@ -483,7 +495,7 @@ def test_section_search_uses_bm25_only_for_courses_in_joined_sections(main_modul
     assert "JOIN section_students ss ON ss.section_id = s.id" in eligible_query
     assert "WHERE ss.student_id = %s AND c.pdf_status = 'indexed'" in eligible_query
     assert eligible_parameters == (9,)
-    assert searched_course_ids == [([7, 8], "How does print sep work?")]
+    assert ranked_course_ids == [([7, 8], "How does print sep work?", 5)]
     assert result == {
         "id": 88,
         "answer": "The separator goes between printed values.",
@@ -497,7 +509,71 @@ def test_section_search_uses_bm25_only_for_courses_in_joined_sections(main_modul
     }
 
 
-def test_section_search_rejects_questions_without_a_matching_pdf(main_module, monkeypatch):
+def test_section_search_asks_student_when_llm_ranking_is_not_confident(main_module, monkeypatch):
+    connection = FakeConnection()
+    connection.eligible_courses = [
+        {
+            "id": 7,
+            "title": "Python Basics",
+            "module_name": "Programming",
+            "major_name": "Computer Science",
+        },
+        {
+            "id": 8,
+            "title": "Databases",
+            "module_name": "Data",
+            "major_name": "Computer Science",
+        },
+    ]
+    monkeypatch.setattr(main_module, "connect", lambda: connection)
+    monkeypatch.setattr(
+        main_module,
+        "rank_course_candidates",
+        lambda *args, **kwargs: [
+            {"course_id": 8, "bm25_score": 2.5, "evidence": "database"},
+            {"course_id": 7, "bm25_score": 2.0, "evidence": "Python"},
+        ],
+    )
+    monkeypatch.setattr(
+        main_module,
+        "rerank_course_candidates",
+        lambda query, candidates: [
+            {**candidates[1], "llm_score": 78},
+            {**candidates[0], "llm_score": 72},
+        ],
+    )
+    monkeypatch.setattr(
+        main_module,
+        "search_chunks",
+        lambda *args: pytest.fail("No answer should be generated before selection"),
+    )
+
+    result = main_module.ask_across_sections(
+        main_module.SectionSearchQuestionIn(question="Explain databases"),
+        {"sub": "9", "role": "student"},
+    )
+
+    assert result == {
+        "selection_required": True,
+        "conversation_id": None,
+        "candidates": [
+            {
+                "course_id": 7,
+                "course_title": "Python Basics",
+                "module_name": "Programming",
+                "major_name": "Computer Science",
+            },
+            {
+                "course_id": 8,
+                "course_title": "Databases",
+                "module_name": "Data",
+                "major_name": "Computer Science",
+            },
+        ],
+    }
+
+
+def test_student_selected_pdf_must_be_in_joined_sections(main_module, monkeypatch):
     connection = FakeConnection()
     connection.eligible_courses = [
         {
@@ -508,7 +584,121 @@ def test_section_search_rejects_questions_without_a_matching_pdf(main_module, mo
         },
     ]
     monkeypatch.setattr(main_module, "connect", lambda: connection)
-    monkeypatch.setattr(main_module, "select_course_bm25", lambda course_ids, query: None)
+    monkeypatch.setattr(
+        main_module,
+        "rank_course_candidates",
+        lambda *args, **kwargs: pytest.fail("A user-selected PDF skips reranking"),
+    )
+
+    with pytest.raises(HTTPException) as error:
+        main_module.ask_across_sections(
+            main_module.SectionSearchQuestionIn(
+                question="Explain databases",
+                selected_course_id=999,
+            ),
+            {"sub": "9", "role": "student"},
+        )
+
+    assert error.value.status_code == 404
+
+
+def test_student_selected_pdf_is_used_without_reranking(main_module, monkeypatch):
+    connection = FakeConnection()
+    connection.eligible_courses = [
+        {
+            "id": 7,
+            "title": "Python Basics",
+            "module_name": "Programming",
+            "major_name": "Computer Science",
+        },
+        {
+            "id": 8,
+            "title": "Databases",
+            "module_name": "Data",
+            "major_name": "Computer Science",
+        },
+    ]
+    searched_courses = []
+    monkeypatch.setattr(main_module, "connect", lambda: connection)
+    monkeypatch.setattr(
+        main_module,
+        "rank_course_candidates",
+        lambda *args, **kwargs: pytest.fail("A user-selected PDF skips reranking"),
+    )
+    monkeypatch.setattr(
+        main_module,
+        "search_chunks",
+        lambda course_id, query: (
+            searched_courses.append(course_id) or ["Database extract"]
+        ),
+    )
+    monkeypatch.setattr(
+        main_module,
+        "give_hint",
+        lambda question, chunks, history: {
+            "answer": "A database stores information.",
+            "suggest_teacher": False,
+            "suggestion_reason": "",
+        },
+    )
+
+    result = main_module.ask_across_sections(
+        main_module.SectionSearchQuestionIn(
+            question="Explain this",
+            selected_course_id=8,
+        ),
+        {"sub": "9", "role": "student"},
+    )
+
+    assert searched_courses == [8]
+    assert result["course_id"] == 8
+    assert result["course_title"] == "Databases"
+
+
+def test_section_search_offers_courses_when_bm25_finds_no_match(main_module, monkeypatch):
+    connection = FakeConnection()
+    connection.eligible_courses = [
+        {
+            "id": 7,
+            "title": "Python Basics",
+            "module_name": "Programming",
+            "major_name": "Computer Science",
+        },
+    ]
+    monkeypatch.setattr(main_module, "connect", lambda: connection)
+    monkeypatch.setattr(
+        main_module,
+        "rank_course_candidates",
+        lambda *args, **kwargs: [],
+    )
+    monkeypatch.setattr(
+        main_module,
+        "search_chunks",
+        lambda *args: pytest.fail("No answer should be generated before selection"),
+    )
+
+    result = main_module.ask_across_sections(
+        main_module.SectionSearchQuestionIn(question="Quantum astrophysics"),
+        {"sub": "9", "role": "student"},
+    )
+
+    assert result == {
+        "selection_required": True,
+        "conversation_id": None,
+        "candidates": [
+            {
+                "course_id": 7,
+                "course_title": "Python Basics",
+                "module_name": "Programming",
+                "major_name": "Computer Science",
+            },
+        ],
+    }
+
+
+def test_section_search_rejects_when_no_indexed_joined_pdfs_exist(main_module, monkeypatch):
+    connection = FakeConnection()
+    monkeypatch.setattr(main_module, "connect", lambda: connection)
 
     with pytest.raises(HTTPException) as error:
         main_module.ask_across_sections(
@@ -517,4 +707,4 @@ def test_section_search_rejects_questions_without_a_matching_pdf(main_module, mo
         )
 
     assert error.value.status_code == 404
-    assert "No matching PDF" in error.value.detail
+    assert "no indexed PDFs" in error.value.detail

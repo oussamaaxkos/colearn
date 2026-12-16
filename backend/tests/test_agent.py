@@ -92,3 +92,70 @@ def test_give_hint_falls_back_without_suggesting_teacher_for_plain_text(monkeypa
         "suggest_teacher": False,
         "suggestion_reason": "",
     }
+
+
+def test_rerank_course_candidates_sorts_valid_llm_scores(monkeypatch):
+    candidates = [
+        {"course_id": 7, "title": "Python", "evidence": "Python syntax"},
+        {"course_id": 8, "title": "Databases", "evidence": "SQL tables"},
+    ]
+
+    def create(**kwargs):
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content='{"scores":[{"course_id":8,"score":91},{"course_id":7,"score":35}]}'
+                    )
+                )
+            ]
+        )
+
+    client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=create))
+    )
+    monkeypatch.setattr(agent, "Groq", lambda: client)
+
+    ranked = agent.rerank_course_candidates("Explain SQL tables", candidates)
+
+    assert [candidate["course_id"] for candidate in ranked] == [8, 7]
+    assert [candidate["llm_score"] for candidate in ranked] == [91, 35]
+
+
+def test_rerank_course_candidates_rejects_incomplete_or_invalid_scores(monkeypatch):
+    candidates = [
+        {"course_id": 7, "title": "Python"},
+        {"course_id": 8, "title": "Databases"},
+    ]
+
+    def create(**kwargs):
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content='{"scores":[{"course_id":7,"score":100}]}'
+                    )
+                )
+            ]
+        )
+
+    client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=create))
+    )
+    monkeypatch.setattr(agent, "Groq", lambda: client)
+
+    assert agent.rerank_course_candidates("Explain SQL", candidates) is None
+
+
+def test_course_match_confidence_requires_a_high_score_and_clear_margin():
+    assert agent.is_confident_course_match(
+        [{"llm_score": 90}, {"llm_score": 70}]
+    )
+    assert agent.is_confident_course_match([{"llm_score": 80}])
+    assert not agent.is_confident_course_match([{"llm_score": 79}])
+    assert not agent.is_confident_course_match(
+        [{"llm_score": 79}, {"llm_score": 60}]
+    )
+    assert not agent.is_confident_course_match(
+        [{"llm_score": 90}, {"llm_score": 80}]
+    )

@@ -14,6 +14,8 @@ from agent import (
     ConversationTurn,
     build_retrieval_query,
     give_hint,
+    is_confident_course_match,
+    rerank_course_candidates,
 )
 from auth import router as auth_router, current_user, teacher_only
 from db import connect, init_db, log_event
@@ -38,7 +40,7 @@ from rag import (
     get_course_pdf_object_key,
     index_chunks,
     read_pdf_chunks,
-    select_course_bm25,
+    rank_course_candidates,
     search_chunks,
 )
 
@@ -80,6 +82,7 @@ class QuestionIn(BaseModel):
 class SectionSearchQuestionIn(BaseModel):
     question: str = Field(min_length=1, max_length=4000)
     conversation_id: int | None = None
+    selected_course_id: int | None = None
 
 
 class TeacherHelpIn(BaseModel):
@@ -476,6 +479,22 @@ def ask(course_id: int, data: QuestionIn, user=Depends(current_user)):
     )
 
 
+def course_selection_response(candidates: list[dict], conversation_id: int | None):
+    return {
+        "selection_required": True,
+        "conversation_id": conversation_id,
+        "candidates": [
+            {
+                "course_id": candidate.get("course_id", candidate.get("id")),
+                "course_title": candidate["title"],
+                "module_name": candidate["module_name"],
+                "major_name": candidate["major_name"],
+            }
+            for candidate in candidates
+        ],
+    }
+
+
 @app.post("/student/ask")
 def ask_across_sections(data: SectionSearchQuestionIn, user=Depends(current_user)):
     require_student(user)
@@ -517,18 +536,54 @@ def ask_across_sections(data: SectionSearchQuestionIn, user=Depends(current_user
             if latest_course_id in course_by_id:
                 context_course_id = latest_course_id
 
-    ranking_history = context_history if len(question) < 120 else []
-    ranking_query = build_retrieval_query(question, ranking_history)
-    matched_course_id = select_course_bm25(list(course_by_id), ranking_query)
-    if matched_course_id is None and context_course_id is not None:
-        matched_course_id = context_course_id
-    if matched_course_id is None:
-        raise HTTPException(
-            404,
-            "No matching PDF found in your joined sections. Try adding a course topic or select a specific course.",
+    if data.selected_course_id is not None:
+        matched_course = course_by_id.get(data.selected_course_id)
+        if matched_course is None:
+            raise HTTPException(404, "Selected PDF is not available in your joined sections")
+    else:
+        ranking_history = context_history if len(question) < 120 else []
+        ranking_query = build_retrieval_query(question, ranking_history)
+        bm25_candidates = rank_course_candidates(
+            list(course_by_id),
+            ranking_query,
+            limit=5,
         )
+        if not bm25_candidates and context_course_id is not None:
+            bm25_candidates = [{
+                "course_id": context_course_id,
+                "bm25_score": 0.0,
+                "evidence": "",
+            }]
+        if not bm25_candidates:
+            return course_selection_response(
+                list(course_by_id.values()),
+                data.conversation_id,
+            )
 
-    matched_course = course_by_id[matched_course_id]
+        candidates = [
+            {
+                **course_by_id[candidate["course_id"]],
+                **candidate,
+            }
+            for candidate in bm25_candidates
+            if candidate["course_id"] in course_by_id
+        ]
+        if not candidates:
+            return course_selection_response(
+                list(course_by_id.values()),
+                data.conversation_id,
+            )
+        reranked_candidates = rerank_course_candidates(ranking_query, candidates)
+        if reranked_candidates is None:
+            reranked_candidates = candidates
+        if not is_confident_course_match(reranked_candidates):
+            return course_selection_response(
+                reranked_candidates,
+                data.conversation_id,
+            )
+        matched_course = reranked_candidates[0]
+
+    matched_course_id = matched_course["id"]
     result = create_course_answer(
         matched_course_id,
         question,
