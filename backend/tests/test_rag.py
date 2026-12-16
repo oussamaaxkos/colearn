@@ -177,3 +177,31 @@ def test_select_course_bm25_limits_neo4j_search_to_eligible_courses(monkeypatch)
     query, parameters = driver.queries[0]
     assert "WHERE block.courseId IN $course_ids" in query
     assert parameters == {"course_ids": [7, 8]}
+
+
+def test_search_chunks_returns_page_and_image_sources(monkeypatch):
+    driver = FakeDriver([
+        {
+            "node_id": "p3_b2",
+            "source_text": "The original block text.",
+            "text": "Neighbor context and the original block text.",
+            "page_number": 4,
+            "chunk_images": ["images/chart.png"],
+            "chunk_metadata": None,
+            "page_id": "p3",
+            "page_images": ["images/page.png"],
+            "page_metadata": None,
+        }
+    ])
+    monkeypatch.setenv("NEO4J_PASSWORD", "test")
+    monkeypatch.setattr(rag, "TextEmbedding", lambda *args, **kwargs: FakeEmbeddingModel())
+    monkeypatch.setattr(rag.GraphDatabase, "driver", lambda *args, **kwargs: driver)
+
+    chunks = rag.search_chunks(7, "chart")
+
+    assert chunks == [{
+        "text": "Neighbor context and the original block text.",
+        "source_text": "The original block text.",
+        "page_number": 4,
+        "images": ["images/chart.png", "images/page.png"],
+    }]

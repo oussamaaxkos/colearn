@@ -13,6 +13,8 @@ pdfjs.GlobalWorkerOptions.workerSrc = new URL(
 type PdfReaderProps = {
   fileUrl: string;
   busy: boolean;
+  pageToNavigate: number | null;
+  onPageNavigationComplete: () => void;
   onAskAi: (passage: string) => Promise<void>;
   onAskTeacher: (passage: string) => Promise<void>;
 };
@@ -20,6 +22,8 @@ type PdfReaderProps = {
 export default function PdfReader({
   fileUrl,
   busy,
+  pageToNavigate,
+  onPageNavigationComplete,
   onAskAi,
   onAskTeacher,
 }: PdfReaderProps) {
@@ -51,29 +55,36 @@ export default function PdfReader({
     setSelectedPassage(text.slice(0, 3500));
   }
 
+  const displayedPageNumber =
+    pageToNavigate !== null && pageToNavigate >= 1 && pageToNavigate <= pageCount
+      ? pageToNavigate
+      : pageNumber;
+
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded border bg-slate-100">
       <div className="flex items-center justify-between border-b bg-white px-3 py-2">
         <button
           type="button"
-          disabled={pageNumber <= 1}
+          disabled={displayedPageNumber <= 1}
           onClick={() => {
-            setPageNumber((current) => current - 1);
+            setPageNumber(displayedPageNumber - 1);
             setSelectedPassage("");
+            onPageNavigationComplete();
           }}
           className="rounded border px-3 py-1 text-sm disabled:opacity-40"
         >
           Previous
         </button>
         <span className="text-sm" aria-live="polite">
-          {pageCount ? `Page ${pageNumber} of ${pageCount}` : "Loading pages..."}
+          {pageCount ? `Page ${displayedPageNumber} of ${pageCount}` : "Loading pages..."}
         </span>
         <button
           type="button"
-          disabled={!pageCount || pageNumber >= pageCount}
+          disabled={!pageCount || displayedPageNumber >= pageCount}
           onClick={() => {
-            setPageNumber((current) => current + 1);
+            setPageNumber(displayedPageNumber + 1);
             setSelectedPassage("");
+            onPageNavigationComplete();
           }}
           className="rounded border px-3 py-1 text-sm disabled:opacity-40"
         >
@@ -117,18 +128,30 @@ export default function PdfReader({
             file={fileUrl}
             onLoadSuccess={({ numPages }) => {
               setPageCount(numPages);
-              setPageNumber(1);
+              if (pageToNavigate !== null && pageToNavigate <= numPages) {
+                setPageNumber(pageToNavigate);
+              } else {
+                setPageNumber(1);
+                if (pageToNavigate !== null) onPageNavigationComplete();
+              }
             }}
             loading={<p className="p-6">Loading PDF pages...</p>}
             error={<p className="p-6 text-red-700">Could not render this PDF. Ask the teacher to upload it again.</p>}
             suspense={false}
           >
             <Page
-              key={pageNumber}
-              pageNumber={pageNumber}
+              key={displayedPageNumber}
+              pageNumber={displayedPageNumber}
               width={pageWidth}
               renderTextLayer
               renderAnnotationLayer
+              onRenderSuccess={() => {
+                if (pageToNavigate !== null && pageToNavigate === displayedPageNumber) {
+                  setPageNumber(pageToNavigate);
+                  setSelectedPassage("");
+                  onPageNavigationComplete();
+                }
+              }}
             />
           </Document>
         </div>

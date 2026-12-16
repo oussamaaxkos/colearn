@@ -3,6 +3,7 @@ import os
 import re
 from collections import Counter, defaultdict
 from math import log
+from pathlib import PurePosixPath
 
 from fastembed import TextEmbedding
 from neo4j import GraphDatabase
@@ -10,11 +11,36 @@ from neo4j import GraphDatabase
 MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 
 
+def _image_paths(value):
+    paths = []
+
+    def visit(item):
+        if isinstance(item, dict):
+            image_path = item.get("image_path")
+            candidates = image_path if isinstance(image_path, list) else [image_path]
+            for candidate in candidates:
+                if not isinstance(candidate, str):
+                    continue
+                path = PurePosixPath(candidate.replace("\\", "/"))
+                if path.parts and not path.is_absolute() and ".." not in path.parts:
+                    paths.append(path.as_posix())
+            for key, child in item.items():
+                if key != "image_path":
+                    visit(child)
+        elif isinstance(item, list):
+            for child in item:
+                visit(child)
+
+    visit(value)
+    return list(dict.fromkeys(paths))
+
+
 def _document_nodes(tree):
     rows = []
 
-    def add_node(node, parent_id, relation):
+    def add_node(node, parent_id, relation, page_id, page_number):
         node_type = node["type"]
+        metadata = node.get("metadata", {})
         row = {
             "id": node["id"],
             "parent_id": parent_id,
@@ -25,17 +51,20 @@ def _document_nodes(tree):
                 "embedText": node.get("embed_text", ""),
                 "prevText": node.get("prev_text", ""),
                 "nextText": node.get("next_text", ""),
-                "metadataJson": json.dumps(node.get("metadata", {}), ensure_ascii=False),
+                "metadataJson": json.dumps(metadata, ensure_ascii=False),
+                "pageId": page_id,
+                "pageNumber": page_number,
+                "imagePaths": _image_paths(metadata),
             },
             "embedding_text": node.get("embed_text", "").strip(),
         }
         rows.append(row)
         for child in node.get("children", []):
             child_relation = "HAS_CHILD" if node_type == "chart" else "CONTAINS"
-            add_node(child, node["id"], child_relation)
+            add_node(child, node["id"], child_relation, page_id, page_number)
 
-    for page in tree.get("children", []):
-        add_node(page, "document", "HAS_PAGE")
+    for page_number, page in enumerate(tree.get("children", []), start=1):
+        add_node(page, "document", "HAS_PAGE", page["id"], page_number)
     return rows
 
 
@@ -149,11 +178,43 @@ def search_chunks(course_id, question, k=4):
     with GraphDatabase.driver("bolt://neo4j:7687", auth=auth) as driver:
         records, _, _ = driver.execute_query("""
             MATCH (c:DocumentBlock {courseId: $course_id})
-            RETURN c.embedText AS text
-            ORDER BY vector.similarity.cosine(c.embedding, $vector) DESC
+            WITH c, vector.similarity.cosine(c.embedding, $vector) AS score
+            ORDER BY score DESC
             LIMIT $k
+            OPTIONAL MATCH (page:DocumentNode {courseId: $course_id})
+            WHERE page.nodeId = coalesce(c.pageId, split(c.nodeId, '_')[0])
+            RETURN c.nodeId AS node_id, c.text AS source_text,
+                   c.embedText AS text, c.pageNumber AS page_number,
+                   c.imagePaths AS chunk_images,
+                   CASE WHEN c.imagePaths IS NULL THEN c.metadataJson ELSE null END
+                       AS chunk_metadata,
+                   page.nodeId AS page_id, page.imagePaths AS page_images,
+                   CASE WHEN page.imagePaths IS NULL THEN page.metadataJson ELSE null END
+                       AS page_metadata,
+                   score
+            ORDER BY score DESC
         """, course_id=course_id, vector=vector, k=k)
-    return [r["text"] for r in records]
+
+    chunks = []
+    for record in records:
+        page_number = record.get("page_number")
+        page_id = record.get("page_id") or record.get("node_id", "")
+        if type(page_number) is not int:
+            match = re.match(r"^p(\d+)(?:_|$)", str(page_id))
+            page_number = int(match.group(1)) + 1 if match else None
+        image_paths = list(record.get("chunk_images") or [])
+        if not image_paths and record.get("chunk_metadata"):
+            image_paths.extend(_image_paths(json.loads(record["chunk_metadata"])))
+        page_images = list(record.get("page_images") or [])
+        if not page_images and record.get("page_metadata"):
+            page_images.extend(_image_paths(json.loads(record["page_metadata"])))
+        chunks.append({
+            "text": record["text"],
+            "source_text": record["source_text"],
+            "page_number": page_number,
+            "images": list(dict.fromkeys(image_paths + page_images))[:4],
+        })
+    return chunks
 
 
 def _tokens(text):

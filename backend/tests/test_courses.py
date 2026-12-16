@@ -1,5 +1,6 @@
 import asyncio
 import importlib
+import json
 from io import BytesIO
 
 import db
@@ -376,7 +377,12 @@ def test_short_student_follow_up_reuses_recent_course_context(main_module, monke
     monkeypatch.setattr(
         main_module,
         "search_chunks",
-        lambda course_id, query: retrieval_queries.append((course_id, query)) or ["print extract"],
+        lambda course_id, query: retrieval_queries.append((course_id, query)) or [{
+            "text": "print extract",
+            "source_text": "print extract",
+            "page_number": 2,
+            "images": ["images/print-example.png"],
+        }],
     )
     monkeypatch.setattr(
         main_module,
@@ -412,7 +418,7 @@ def test_short_student_follow_up_reuses_recent_course_context(main_module, monke
     assert tutor_calls == [
         (
             "Could you clarify?",
-            ["print extract"],
+            ["[Page 2]\nprint extract"],
             [
                 {"question": "How does print use sep?", "answer": "sep controls the text between values."},
                 {"question": "Why does sep='_' add underscores?", "answer": "It separates print arguments."},
@@ -425,7 +431,17 @@ def test_short_student_follow_up_reuses_recent_course_context(main_module, monke
         "suggest_teacher": True,
         "suggestion_reason": "The student repeated a clarification request.",
         "conversation_id": 55,
+        "sources": [{
+            "page_number": 2,
+            "text": "print extract",
+            "images": ["images/print-example.png"],
+        }],
     }
+    inserted_message = next(
+        parameters for query, parameters in connection.queries
+        if query.startswith("INSERT INTO messages")
+    )
+    assert json.loads(inserted_message[6]) == result["sources"]
 
 
 def test_conversation_history_is_scoped_to_thread_and_student(main_module):
@@ -522,7 +538,12 @@ def test_section_search_uses_bm25_only_for_courses_in_joined_sections(main_modul
     monkeypatch.setattr(
         main_module,
         "search_chunks",
-        lambda course_id, query: ["Python print separator extract"],
+        lambda course_id, query: [{
+            "text": "Python print separator extract",
+            "source_text": "Python print separator extract",
+            "page_number": None,
+            "images": [],
+        }],
     )
     monkeypatch.setattr(
         main_module,
@@ -558,6 +579,7 @@ def test_section_search_uses_bm25_only_for_courses_in_joined_sections(main_modul
         "course_title": "Python Basics",
         "module_name": "Programming",
         "major_name": "Computer Science",
+        "sources": [],
     }
 
 
@@ -603,7 +625,12 @@ def test_unique_explicit_course_name_overrides_uncertain_llm_ranking(main_module
         main_module,
         "search_chunks",
         lambda course_id, query: (
-            searched_courses.append(course_id) or ["Python variable extract"]
+            searched_courses.append(course_id) or [{
+                "text": "Python variable extract",
+                "source_text": "Python variable extract",
+                "page_number": None,
+                "images": [],
+            }]
         ),
     )
     monkeypatch.setattr(
@@ -748,7 +775,12 @@ def test_student_selected_pdf_is_used_without_reranking(main_module, monkeypatch
         main_module,
         "search_chunks",
         lambda course_id, query: (
-            searched_courses.append(course_id) or ["Database extract"]
+            searched_courses.append(course_id) or [{
+                "text": "Database extract",
+                "source_text": "Database extract",
+                "page_number": None,
+                "images": [],
+            }]
         ),
     )
     monkeypatch.setattr(

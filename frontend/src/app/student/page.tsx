@@ -21,6 +21,7 @@ import {
   SectionSearchResult,
   SectionSearchSelection,
 } from "@/lib/api";
+import AnswerSources from "./AnswerSources";
 
 const PdfReader = dynamic(() => import("./PdfReader"), {
   ssr: false,
@@ -65,6 +66,10 @@ export default function StudentPage() {
   } | null>(null);
   const [pdfDocument, setPdfDocument] = useState<{ courseId: number; url: string } | null>(null);
   const [pdfError, setPdfError] = useState<{ courseId: number; message: string } | null>(null);
+  const [pageNavigation, setPageNavigation] = useState<{
+    courseId: number;
+    pageNumber: number;
+  } | null>(null);
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
   const [teacherSuggestion, setTeacherSuggestion] = useState<{
@@ -84,6 +89,13 @@ export default function StudentPage() {
     setStatus(error.message);
     setBusy(false);
   }, []);
+  const clearPageNavigation = useCallback(() => setPageNavigation(null), []);
+
+  function navigateToPdfPage(targetCourseId: number, pageNumber: number) {
+    setCourseId(targetCourseId);
+    setPageNavigation({ courseId: targetCourseId, pageNumber });
+    setStatus("");
+  }
 
   const reload = async (targetConversationId = activeConversationId) => {
     if (targetConversationId === null) return;
@@ -438,8 +450,15 @@ export default function StudentPage() {
             <h2 className="font-semibold">Course PDF</h2>
             {pdfUrl ? (
               <PdfReader
+                key={courseId}
                 fileUrl={pdfUrl}
                 busy={busy}
+                pageToNavigate={
+                  pageNavigation?.courseId === courseId
+                    ? pageNavigation.pageNumber
+                    : null
+                }
+                onPageNavigationComplete={clearPageNavigation}
                 onAskAi={askAiAboutPassage}
                 onAskTeacher={askTeacherAboutPassage}
               />
@@ -567,7 +586,12 @@ export default function StudentPage() {
                     </p>
                   )}
                   <p className="font-semibold">{item.question}</p>
-                  <p className="my-2 whitespace-pre-wrap">{item.answer}</p>
+                  <AnswerSources
+                    answer={item.answer}
+                    courseId={item.course_id ?? courseId}
+                    sources={item.sources ?? []}
+                    onNavigatePage={navigateToPdfPage}
+                  />
                   {item.teacher_reply && (
                     <p className="mb-2 rounded border border-green-500 p-2">
                       Teacher: {item.teacher_reply}

@@ -1112,3 +1112,21 @@ COMMIT;
 [README.md]: Documented the MinerU/MinIO/Neo4j PDF pipeline and the required MinerU token configuration.
 
 [keep_me_update.txt]: Logged MinerU parsing, document-tree indexing, image storage, configuration, and regression tests.
+
+[backend/rag.py]: Return retrieved source text, page numbers, and associated chunk/page images for answer citations.
+
+[backend/main.py]: Store authorized answer sources in conversation history, cite retrieved pages in LLM context, and serve MinIO images through course access controls.
+
+[backend/db.py] and [script.sql]: Persist answer source metadata as JSONB with an empty-list default.
+
+[frontend/src/lib/api.ts]: Add typed answer sources and authenticated retrieval of PDF images.
+
+[frontend/src/app/student/AnswerSources.tsx]: Render clickable page citations and authenticated source images with loading and error states.
+
+[frontend/src/app/student/PdfReader.tsx] and [frontend/src/app/student/page.tsx]: Navigate to cited PDF pages from answer sources and retain course context across history.
+
+[backend/tests/test_courses.py] and [backend/tests/test_rag.py]: Verify source citation formatting, message persistence, page metadata, and chunk/page image retrieval.
+
+[backend/pdf_storage.py]: Resolve MinerU image basenames against the archive's images/ folder when the direct MinIO key is absent.
+
+[backend/tests/test_pdf_storage.py]: Cover serving an image whose metadata path omits the MinIO images/ prefix.

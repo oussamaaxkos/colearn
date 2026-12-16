@@ -242,6 +242,8 @@ CREATE TABLE IF NOT EXISTS public.conversations (
 ALTER TABLE public.messages
     ADD COLUMN IF NOT EXISTS conversation_id INTEGER
     REFERENCES public.conversations(id);
+ALTER TABLE public.messages
+    ADD COLUMN IF NOT EXISTS sources JSONB NOT NULL DEFAULT '[]'::jsonb;
 
 WITH legacy_conversations AS (
     SELECT user_id, course_id, MIN(id) AS first_message_id,

@@ -29,6 +29,7 @@ def init_db():
                 question TEXT NOT NULL,
                 answer TEXT NOT NULL,
                 needs_help BOOLEAN NOT NULL DEFAULT FALSE,
+                sources JSONB NOT NULL DEFAULT '[]'::jsonb,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT now()
             )
         """)
@@ -44,6 +45,10 @@ def init_db():
         conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS teacher_reply TEXT")
         conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS approved BOOLEAN NOT NULL DEFAULT TRUE")
         conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS ai_answer TEXT")
+        conn.execute(
+            "ALTER TABLE messages ADD COLUMN IF NOT EXISTS "
+            "sources JSONB NOT NULL DEFAULT '[]'::jsonb"
+        )
         conn.execute("""
             CREATE TABLE IF NOT EXISTS conversations (
                 id SERIAL PRIMARY KEY,

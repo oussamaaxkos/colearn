@@ -1,8 +1,10 @@
+import json
 import logging
+import mimetypes
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
-from fastapi import Depends, FastAPI, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from neo4j.exceptions import Neo4jError
@@ -35,6 +37,7 @@ from pdf_storage import (
     PdfStorageError,
     delete_course_pdf,
     get_course_pdf,
+    get_course_pdf_asset,
     store_course_assets,
     store_course_pdf,
 )
@@ -343,6 +346,54 @@ def get_pdf(course_id: int, user=Depends(current_user)):
     )
 
 
+@app.get("/courses/{course_id}/pdf/image")
+def get_pdf_image(
+    course_id: int,
+    path: str = Query(min_length=1, max_length=512),
+    user=Depends(current_user),
+):
+    with connect() as conn:
+        if user.get("role") == "student":
+            require_student(user)
+            require_student_course(conn, course_id, int(user["sub"]))
+        elif user.get("role") == "teacher":
+            require_teacher_course(conn, course_id, int(user["sub"]))
+        else:
+            raise HTTPException(403, "Students and assigned teachers only")
+
+    media_type = mimetypes.guess_type(path)[0]
+    if not media_type or not media_type.startswith("image/"):
+        raise HTTPException(404, "PDF image not found")
+    try:
+        pdf_object_key = get_course_pdf_object_key(course_id)
+    except Neo4jError as error:
+        raise HTTPException(503, "The course PDF index is unavailable") from error
+    if not pdf_object_key:
+        raise HTTPException(404, "No original PDF is stored for this course")
+    try:
+        image_object = get_course_pdf_asset(pdf_object_key, path)
+    except PdfObjectNotFound as error:
+        raise HTTPException(404, "PDF image not found") from error
+    except PdfStorageError as error:
+        raise HTTPException(503, "Course PDF storage is unavailable") from error
+
+    def stream_image():
+        try:
+            yield from image_object.stream(64 * 1024)
+        finally:
+            image_object.close()
+            image_object.release_conn()
+
+    return StreamingResponse(
+        stream_image(),
+        media_type=media_type,
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
 @app.post("/courses/{course_id}/level")
 def set_level(course_id: int, data: LevelIn, user=Depends(teacher_only)):
     with connect() as conn:
@@ -422,9 +473,26 @@ def create_course_answer(
 ):
     student_id = int(user["sub"])
     retrieval_query = build_retrieval_query(question, history)
-    chunks = search_chunks(course_id, retrieval_query)
-    if not chunks:
+    retrieved_chunks = search_chunks(course_id, retrieval_query)
+    if not retrieved_chunks:
         raise HTTPException(404, "No PDF indexed for this course")
+    chunks = [
+        (
+            f"[Page {chunk['page_number']}]\n{chunk['text']}"
+            if chunk["page_number"] is not None
+            else chunk["text"]
+        )
+        for chunk in retrieved_chunks
+    ]
+    sources = [
+        {
+            "page_number": chunk["page_number"],
+            "text": chunk["source_text"],
+            "images": chunk["images"],
+        }
+        for chunk in retrieved_chunks
+        if chunk["page_number"] is not None
+    ]
     hint = give_hint(question, chunks, history)
     if isinstance(hint, str):
         hint = {
@@ -452,9 +520,17 @@ def create_course_answer(
         approved = reason is None
         row = conn.execute(
             "INSERT INTO messages "
-            "(course_id, user_id, conversation_id, question, answer, approved) "
-            "VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
-            (course_id, student_id, conversation_id, question, answer, approved),
+            "(course_id, user_id, conversation_id, question, answer, approved, sources) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb) RETURNING id",
+            (
+                course_id,
+                student_id,
+                conversation_id,
+                question,
+                answer,
+                approved,
+                json.dumps(sources, ensure_ascii=False),
+            ),
         ).fetchone()
         conn.execute(
             "UPDATE conversations SET updated_at = now() WHERE id = %s",
@@ -471,6 +547,7 @@ def create_course_answer(
         "suggest_teacher": hint["suggest_teacher"] if approved else False,
         "suggestion_reason": hint["suggestion_reason"] if approved else "",
         "conversation_id": conversation_id,
+        "sources": sources if approved else [],
     }
 
 
@@ -622,7 +699,8 @@ def my_messages(course_id: int, user=Depends(current_user)):
         require_student_course(conn, course_id, int(user["sub"]))
         return conn.execute(
             "SELECT id, question, CASE WHEN approved THEN answer ELSE %s END AS answer, "
-            "needs_help, teacher_reply FROM messages "
+            "needs_help, teacher_reply, "
+            "CASE WHEN approved THEN sources ELSE '[]'::jsonb END AS sources FROM messages "
             "WHERE course_id = %s AND user_id = %s ORDER BY created_at",
             (WAITING, course_id, int(user["sub"])),
         ).fetchall()
@@ -664,7 +742,9 @@ def student_conversation_messages(
         return conn.execute(
             "SELECT m.id, m.conversation_id, m.course_id, m.question, "
             "CASE WHEN m.approved THEN m.answer ELSE %s END AS answer, "
-            "m.needs_help, m.teacher_reply, m.approved, c.title AS course_title, "
+            "m.needs_help, m.teacher_reply, m.approved, "
+            "CASE WHEN m.approved THEN m.sources ELSE '[]'::jsonb END AS sources, "
+            "c.title AS course_title, "
             "mod.name AS module_name, major.name AS major_name "
             "FROM messages m JOIN courses c ON c.id = m.course_id "
             "JOIN modules mod ON mod.id = c.module_id "

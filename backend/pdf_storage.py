@@ -92,6 +92,19 @@ def get_course_pdf(object_key: str):
         raise PdfStorageError("Could not retrieve the PDF from MinIO") from error
 
 
+def get_course_pdf_asset(pdf_object_key: str, relative_path: str):
+    path = PurePosixPath(relative_path.replace("\\", "/"))
+    if path.is_absolute() or not path.parts or ".." in path.parts:
+        raise PdfObjectNotFound("The stored PDF image was not found")
+    folder = pdf_object_key.rsplit("/", 1)[0]
+    try:
+        return get_course_pdf(f"{folder}/{path.as_posix()}")
+    except PdfObjectNotFound:
+        if path.parts[0] == "images":
+            raise
+        return get_course_pdf(f"{folder}/images/{path.as_posix()}")
+
+
 def delete_course_pdf(object_key: str):
     client, bucket = _client_and_bucket()
     try:

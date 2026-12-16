@@ -90,3 +90,27 @@ def test_store_and_delete_course_pdf_assets_under_one_prefix(monkeypatch):
     pdf_storage.delete_course_pdf(pdf_key)
 
     assert not any(key.startswith(pdf_key.rsplit("/", 1)[0] + "/") for _, key in client.objects)
+
+
+def test_get_course_pdf_asset_resolves_mineru_image_basename(monkeypatch):
+    image = BytesIO(b"image")
+    requested_keys = []
+
+    def get_object(key):
+        requested_keys.append(key)
+        if key.endswith("/images/figure.jpg"):
+            return image
+        raise pdf_storage.PdfObjectNotFound("missing")
+
+    monkeypatch.setattr(pdf_storage, "get_course_pdf", get_object)
+
+    result = pdf_storage.get_course_pdf_asset(
+        "courses/23/document/source.pdf",
+        "figure.jpg",
+    )
+
+    assert result is image
+    assert requested_keys == [
+        "courses/23/document/figure.jpg",
+        "courses/23/document/images/figure.jpg",
+    ]

@@ -62,6 +62,12 @@ export type Answer = {
   suggest_teacher: boolean;
   suggestion_reason: string;
   conversation_id: number;
+  sources: AnswerSource[];
+};
+export type AnswerSource = {
+  page_number: number;
+  text: string;
+  images: string[];
 };
 export type SectionSearchAnswer = Answer & {
   course_id: number;
@@ -101,6 +107,7 @@ export type Message = {
   teacher_reply: string | null; email?: string | null; approved?: boolean;
   conversation_id?: number | null; course_id?: number; course_title?: string;
   module_name?: string; major_name?: string;
+  sources?: AnswerSource[];
 };
 export type Conversation = {
   id: number;
@@ -249,6 +256,12 @@ export function uploadPdf(courseId: number, file: File) {
 }
 export async function getCoursePdf(courseId: number): Promise<Blob> {
   const response = await requestResponse(`/courses/${courseId}/pdf`);
+  return response.blob();
+}
+export async function getCoursePdfImage(courseId: number, imagePath: string): Promise<Blob> {
+  const response = await requestResponse(
+    `/courses/${courseId}/pdf/image?path=${encodeURIComponent(imagePath)}`,
+  );
   return response.blob();
 }
 
