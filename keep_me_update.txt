@@ -1036,3 +1036,19 @@ COMMIT;
 [README.md]: Recorded BM25 search over joined-section PDFs as completed student functionality.
 
 [keep_me_update.txt]: Logged BM25 course discovery, access scoping, source attribution, and test coverage.
+
+[backend/db.py]: Added student-owned conversations, message-to-thread links, idempotent grouping of legacy messages by student and course, and indexes for thread history.
+
+[script.sql]: Added the deployable conversations schema, legacy message backfill, and thread indexes to the SQL migration.
+
+[backend/main.py]: Added thread ownership checks, conversation-specific history, conversation list/message endpoints, and cross-course AI/help message association.
+
+[backend/tests/test_courses.py]: Added checks that conversation context is scoped by thread and student, foreign-owned threads are rejected, and thread message history is owner-filtered.
+
+[frontend/src/lib/api.ts]: Added typed conversation history APIs and optional thread/source metadata on student messages.
+
+[frontend/src/app/student/page.tsx]: Added conversation history selection, new-chat flow, thread-specific message loading and polling, source-course labels, and startup course selection that preserves the latest thread's course.
+
+[README.md]: Recorded separate, cross-course student conversations and legacy history migration as completed functionality.
+
+[keep_me_update.txt]: Logged the conversation schema, APIs, student interface, migration, and regression coverage.
