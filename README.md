@@ -23,7 +23,7 @@
 - [x] Add a split student PDF reader and conversation panel with selectable passages for AI help or direct teacher help requests.
 - [x] Use course-scoped recent conversation context for AI follow-ups and semantic retrieval, while keeping new standalone questions independent of old topics.
 - [x] Let the AI suggest teacher help after repeated confusion or human judgment needs; students must approve or decline before a help request is sent.
-- [x] Add a student mode that uses BM25 to find the most relevant PDF among indexed courses in the student's joined sections, then retrieves answer context from that PDF.
+- [x] Add a student mode that shortlists joined-section PDFs with BM25, reranks candidates with the LLM, asks the student to choose when confidence is low, then retrieves context from the selected PDF.
 - [x] Add separate student conversation threads with selectable history, cross-course messages, per-message source labels, and one-time migration of older course conversations.
 
 ## Remaining

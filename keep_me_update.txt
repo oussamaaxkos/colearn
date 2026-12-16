@@ -1052,3 +1052,23 @@ COMMIT;
 [README.md]: Recorded separate, cross-course student conversations and legacy history migration as completed functionality.
 
 [keep_me_update.txt]: Logged the conversation schema, APIs, student interface, migration, and regression coverage.
+
+[backend/rag.py]: Added BM25 ranking of the top matching course PDFs and included each candidate's strongest matching excerpt for semantic reranking.
+
+[backend/agent.py]: Added structured LLM course scoring, response validation, and conservative confidence thresholds requiring a high score and clear lead over the runner-up.
+
+[backend/main.py]: Added LLM-based reranking for joined-section PDF search, automatic selection only for confident matches, and a validated explicit-course selection path.
+
+[backend/tests/test_agent.py]: Added coverage for valid and invalid LLM ranking responses and score/margin confidence thresholds.
+
+[backend/tests/test_rag.py]: Added coverage for ranked BM25 candidates and representative matching evidence while restricting search to eligible course PDFs.
+
+[backend/tests/test_courses.py]: Added coverage for confident automatic course choice, student selection when the LLM is uncertain, and access checks on selected PDFs.
+
+[frontend/src/lib/api.ts]: Added typed candidate-selection responses and an optional selected PDF identifier for section-wide search.
+
+[frontend/src/app/student/page.tsx]: Added an ordered PDF-choice list for uncertain matches and resubmitted the question against the student's selected PDF.
+
+[README.md]: Updated the joined-section search description to include BM25 shortlisting, LLM reranking, and student confirmation for uncertain matches.
+
+[keep_me_update.txt]: Logged BM25 candidate evidence, LLM reranking thresholds, explicit PDF selection, UI fallback, and regression coverage.
