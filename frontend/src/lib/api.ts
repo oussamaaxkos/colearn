@@ -69,6 +69,18 @@ export type SectionSearchAnswer = Answer & {
   module_name: string;
   major_name: string;
 };
+export type SectionSearchCandidate = {
+  course_id: number;
+  course_title: string;
+  module_name: string;
+  major_name: string;
+};
+export type SectionSearchSelection = {
+  selection_required: true;
+  conversation_id: number | null;
+  candidates: SectionSearchCandidate[];
+};
+export type SectionSearchResult = SectionSearchAnswer | SectionSearchSelection;
 export type AuthResult = {
   token: string;
   role: "student" | "teacher" | "admin";
@@ -250,12 +262,17 @@ export const askQuestion = (
     `/courses/${courseId}/ask`,
     post({ question, ...(conversationId ? { conversation_id: conversationId } : {}) }),
   );
-export const askAcrossSections = (question: string, conversationId?: number | null) =>
-  request<SectionSearchAnswer>(
+export const askAcrossSections = (
+  question: string,
+  conversationId?: number | null,
+  selectedCourseId?: number,
+) =>
+  request<SectionSearchResult>(
     "/student/ask",
     post({
       question,
       ...(conversationId ? { conversation_id: conversationId } : {}),
+      ...(selectedCourseId ? { selected_course_id: selectedCourseId } : {}),
     }),
   );
 export const requestTeacherHelp = (

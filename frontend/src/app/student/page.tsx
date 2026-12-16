@@ -17,6 +17,9 @@ import {
   Message,
   requestTeacherHelp,
   SectionSearchAnswer,
+  SectionSearchCandidate,
+  SectionSearchResult,
+  SectionSearchSelection,
 } from "@/lib/api";
 
 const PdfReader = dynamic(() => import("./PdfReader"), {
@@ -34,6 +37,12 @@ function isSectionSearchAnswer(
   return "course_id" in result && typeof result.course_id === "number";
 }
 
+function isCourseSelection(
+  result: SectionSearchResult,
+): result is SectionSearchSelection {
+  return "selection_required" in result && result.selection_required;
+}
+
 export default function StudentPage() {
   const [courses, setCourses] = useState<Course[]>([]);
   const [courseId, setCourseId] = useState(0);
@@ -45,6 +54,10 @@ export default function StudentPage() {
     title: string;
     module: string;
     major: string;
+  } | null>(null);
+  const [pendingCourseSelection, setPendingCourseSelection] = useState<{
+    question: string;
+    candidates: SectionSearchCandidate[];
   } | null>(null);
   const [messageState, setMessageState] = useState<{
     conversationId: number;
@@ -81,6 +94,55 @@ export default function StudentPage() {
     setMessageState({ conversationId: targetConversationId, items: messages });
     setConversations(threadList);
   };
+
+  async function displayAnswer(result: Answer | SectionSearchAnswer) {
+    setActiveConversationId(result.conversation_id);
+    if (isSectionSearchAnswer(result)) {
+      setCourseId(result.course_id);
+      setSearchMatch({
+        courseId: result.course_id,
+        title: result.course_title,
+        module: result.module_name,
+        major: result.major_name,
+      });
+    } else {
+      setSearchMatch(null);
+    }
+    setTeacherSuggestion(
+      result.suggest_teacher
+        ? { messageId: result.id, reason: result.suggestion_reason }
+        : null,
+    );
+    await reload(result.conversation_id);
+    setStatus(
+      isSectionSearchAnswer(result)
+        ? `Best matching PDF: ${result.major_name} / ${result.module_name} / ${result.course_title}`
+        : "",
+    );
+  }
+
+  async function selectSearchCandidate(candidate: SectionSearchCandidate) {
+    const pending = pendingCourseSelection;
+    if (!pending) return;
+    setBusy(true);
+    setStatus(`Searching ${candidate.course_title}...`);
+    try {
+      const result = await askAcrossSections(
+        pending.question,
+        activeConversationId,
+        candidate.course_id,
+      );
+      if (isCourseSelection(result)) {
+        throw new Error("That PDF could not be selected. Choose another PDF and try again.");
+      }
+      setPendingCourseSelection(null);
+      await displayAnswer(result);
+    } catch (error) {
+      showError(toError(error));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   useEffect(() => {
     getCourses().then((list) => {
@@ -156,36 +218,27 @@ export default function StudentPage() {
     const question = String(formData.get("question")).trim();
     const targetCourseId = courseId;
     if (!targetCourseId || !question) return;
+    setPendingCourseSelection(null);
     setBusy(true);
     setStatus("Thinking...");
     try {
-      const result = askMode === "sections"
-        ? await askAcrossSections(question, activeConversationId)
-        : await askQuestion(targetCourseId, question, activeConversationId);
-      setActiveConversationId(result.conversation_id);
-      if (isSectionSearchAnswer(result)) {
-        setCourseId(result.course_id);
-        setSearchMatch({
-          courseId: result.course_id,
-          title: result.course_title,
-          module: result.module_name,
-          major: result.major_name,
-        });
+      if (askMode === "sections") {
+        const result = await askAcrossSections(question, activeConversationId);
+        if (isCourseSelection(result)) {
+          setPendingCourseSelection({
+            question,
+            candidates: result.candidates,
+          });
+          form.reset();
+          setStatus("Choose the PDF that best matches your question.");
+          return;
+        }
+        await displayAnswer(result);
       } else {
-        setSearchMatch(null);
+        const result = await askQuestion(targetCourseId, question, activeConversationId);
+        await displayAnswer(result);
       }
-      setTeacherSuggestion(
-        result.suggest_teacher
-          ? { messageId: result.id, reason: result.suggestion_reason }
-          : null,
-      );
-      await reload(result.conversation_id);
       form.reset();
-      setStatus(
-        isSectionSearchAnswer(result)
-          ? `Best matching PDF: ${result.major_name} / ${result.module_name} / ${result.course_title}`
-          : "",
-      );
     } catch (error) {
       showError(toError(error));
     } finally {
@@ -274,6 +327,7 @@ export default function StudentPage() {
 
   function startNewConversation() {
     setActiveConversationId(null);
+    setPendingCourseSelection(null);
     setSearchMatch(null);
     setTeacherSuggestion(null);
     setStatus("New conversation started.");
@@ -281,6 +335,7 @@ export default function StudentPage() {
 
   function selectConversation(conversationId: number | null) {
     setActiveConversationId(conversationId);
+    setPendingCourseSelection(null);
     setTeacherSuggestion(null);
     const conversation = conversations.find((item) => item.id === conversationId);
     if (conversation?.course_id) setCourseId(conversation.course_id);
@@ -456,6 +511,42 @@ export default function StudentPage() {
               </div>
             )}
             <div className="min-h-0 flex-1 space-y-3 overflow-y-auto rounded border p-3">
+              {pendingCourseSelection && (
+                <section className="rounded border border-blue-500 p-3">
+                  <p className="font-semibold">Which PDF matches your question?</p>
+                  <p className="mt-1 text-sm opacity-80">
+                    {pendingCourseSelection.question}
+                  </p>
+                  <ol className="mt-3 space-y-2">
+                    {pendingCourseSelection.candidates.map((candidate, index) => (
+                      <li key={candidate.course_id}>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => selectSearchCandidate(candidate)}
+                          className="w-full rounded border p-2 text-left disabled:opacity-50"
+                        >
+                          <span className="block text-xs opacity-70">
+                            Option {index + 1}
+                          </span>
+                          <span className="font-medium">{candidate.course_title}</span>
+                          <span className="block text-xs opacity-70">
+                            {candidate.major_name} / {candidate.module_name}
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ol>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setPendingCourseSelection(null)}
+                    className="mt-2 rounded border px-3 py-1 text-sm disabled:opacity-50"
+                  >
+                    Cancel
+                  </button>
+                </section>
+              )}
               {searchMatch && searchMatch.courseId === courseId && (
                 <p className="rounded bg-blue-950/30 p-2 text-sm">
                   Answered from: {searchMatch.major} / {searchMatch.module} / {searchMatch.title}
