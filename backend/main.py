@@ -13,6 +13,7 @@ from agent import (
     CONVERSATION_HISTORY_LIMIT,
     ConversationTurn,
     build_retrieval_query,
+    find_unique_course_title_match,
     give_hint,
     is_confident_course_match,
     rerank_course_candidates,
@@ -573,15 +574,17 @@ def ask_across_sections(data: SectionSearchQuestionIn, user=Depends(current_user
                 list(course_by_id.values()),
                 data.conversation_id,
             )
-        reranked_candidates = rerank_course_candidates(ranking_query, candidates)
-        if reranked_candidates is None:
-            reranked_candidates = candidates
-        if not is_confident_course_match(reranked_candidates):
-            return course_selection_response(
-                reranked_candidates,
-                data.conversation_id,
-            )
-        matched_course = reranked_candidates[0]
+        matched_course = find_unique_course_title_match(question, candidates)
+        if matched_course is None:
+            reranked_candidates = rerank_course_candidates(ranking_query, candidates)
+            if reranked_candidates is None:
+                reranked_candidates = candidates
+            if not is_confident_course_match(reranked_candidates):
+                return course_selection_response(
+                    reranked_candidates,
+                    data.conversation_id,
+                )
+            matched_course = reranked_candidates[0]
 
     matched_course_id = matched_course["id"]
     result = create_course_answer(
