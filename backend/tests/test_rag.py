@@ -104,6 +104,23 @@ def test_bm25_returns_no_course_when_query_terms_do_not_match():
     assert rag._rank_course_documents("quantum astrophysics", documents) is None
 
 
+def test_bm25_returns_ranked_candidates_with_matching_evidence(monkeypatch):
+    driver = FakeDriver([
+        {"course_id": 7, "text": "Python print sep controls printed output"},
+        {"course_id": 7, "text": "The separator joins printed values"},
+        {"course_id": 8, "text": "Database tables store rows and columns"},
+    ])
+    monkeypatch.setenv("NEO4J_PASSWORD", "test")
+    monkeypatch.setattr(rag.GraphDatabase, "driver", lambda *args, **kwargs: driver)
+
+    candidates = rag.rank_course_candidates([7, 8, 7], "print sep separator", limit=2)
+
+    assert [candidate["course_id"] for candidate in candidates] == [7]
+    assert candidates[0]["bm25_score"] > 0
+    assert "print" in candidates[0]["evidence"].lower()
+    assert driver.queries[0][1] == {"course_ids": [7, 8]}
+
+
 def test_select_course_bm25_limits_neo4j_search_to_eligible_courses(monkeypatch):
     driver = FakeDriver([
         {"course_id": 7, "text": "Python print sep output"},
