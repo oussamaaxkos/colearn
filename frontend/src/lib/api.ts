@@ -68,6 +68,7 @@ export type AnswerSource = {
   page_number: number;
   text: string;
   images: string[];
+  image_captions?: Record<string, string>;
 };
 export type SectionSearchAnswer = Answer & {
   course_id: number;

@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 import rag
@@ -186,8 +188,22 @@ def test_search_chunks_returns_page_and_image_sources(monkeypatch):
             "source_text": "The original block text.",
             "text": "Neighbor context and the original block text.",
             "page_number": 4,
-            "chunk_images": ["images/chart.png"],
-            "chunk_metadata": None,
+            "chunk_images": ["figure.jpg"],
+            "chunk_metadata": json.dumps({
+                "type": "image",
+                "blocks": [
+                    {
+                        "type": "image_body",
+                        "lines": [{"spans": [{"image_path": "figure.jpg"}]}],
+                    },
+                    {
+                        "type": "image_caption",
+                        "lines": [{
+                            "spans": [{"content": "Figure 9.1 - Decision tree example."}]
+                        }],
+                    },
+                ],
+            }),
             "page_id": "p3",
             "page_images": ["images/page.png"],
             "page_metadata": None,
@@ -203,5 +219,8 @@ def test_search_chunks_returns_page_and_image_sources(monkeypatch):
         "text": "Neighbor context and the original block text.",
         "source_text": "The original block text.",
         "page_number": 4,
-        "images": ["images/chart.png", "images/page.png"],
+        "images": ["figure.jpg", "images/page.png"],
+        "image_captions": {
+            "figure.jpg": "Figure 9.1 - Decision tree example.",
+        },
     }]

@@ -489,6 +489,7 @@ def create_course_answer(
             "page_number": chunk["page_number"],
             "text": chunk["source_text"],
             "images": chunk["images"],
+            "image_captions": chunk.get("image_captions", {}),
         }
         for chunk in retrieved_chunks
         if chunk["page_number"] is not None

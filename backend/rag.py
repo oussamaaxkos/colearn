@@ -35,6 +35,50 @@ def _image_paths(value):
     return list(dict.fromkeys(paths))
 
 
+def _image_captions(value):
+    captions = {}
+
+    def caption_text(block):
+        fragments = []
+        for line in block.get("lines", []):
+            if not isinstance(line, dict):
+                continue
+            for span in line.get("spans", []):
+                if isinstance(span, dict) and isinstance(span.get("content"), str):
+                    fragments.append(span["content"])
+        return " ".join(" ".join(fragments).split())
+
+    def visit(item, inherited_caption=""):
+        if isinstance(item, dict):
+            caption = inherited_caption
+            blocks = item.get("blocks")
+            if isinstance(blocks, list):
+                for block in blocks:
+                    if isinstance(block, dict) and block.get("type") == "image_caption":
+                        caption = caption_text(block) or caption
+                        if caption:
+                            break
+
+            image_path = item.get("image_path")
+            candidates = image_path if isinstance(image_path, list) else [image_path]
+            for candidate in candidates:
+                if not isinstance(candidate, str):
+                    continue
+                path = PurePosixPath(candidate.replace("\\", "/"))
+                if path.parts and not path.is_absolute() and ".." not in path.parts and caption:
+                    captions.setdefault(path.as_posix(), caption)
+
+            for key, child in item.items():
+                if key != "image_path":
+                    visit(child, caption)
+        elif isinstance(item, list):
+            for child in item:
+                visit(child, inherited_caption)
+
+    visit(value)
+    return captions
+
+
 def _document_nodes(tree):
     rows = []
 
@@ -186,11 +230,9 @@ def search_chunks(course_id, question, k=4):
             RETURN c.nodeId AS node_id, c.text AS source_text,
                    c.embedText AS text, c.pageNumber AS page_number,
                    c.imagePaths AS chunk_images,
-                   CASE WHEN c.imagePaths IS NULL THEN c.metadataJson ELSE null END
-                       AS chunk_metadata,
+                   c.metadataJson AS chunk_metadata,
                    page.nodeId AS page_id, page.imagePaths AS page_images,
-                   CASE WHEN page.imagePaths IS NULL THEN page.metadataJson ELSE null END
-                       AS page_metadata,
+                   page.metadataJson AS page_metadata,
                    score
             ORDER BY score DESC
         """, course_id=course_id, vector=vector, k=k)
@@ -206,13 +248,26 @@ def search_chunks(course_id, question, k=4):
         if not image_paths and record.get("chunk_metadata"):
             image_paths.extend(_image_paths(json.loads(record["chunk_metadata"])))
         page_images = list(record.get("page_images") or [])
-        if not page_images and record.get("page_metadata"):
-            page_images.extend(_image_paths(json.loads(record["page_metadata"])))
+        chunk_metadata = record.get("chunk_metadata")
+        page_metadata = record.get("page_metadata")
+        image_captions = {}
+        if chunk_metadata:
+            image_captions.update(_image_captions(json.loads(chunk_metadata)))
+        if page_metadata:
+            image_captions.update(_image_captions(json.loads(page_metadata)))
+        if not page_images and page_metadata:
+            page_images.extend(_image_paths(json.loads(page_metadata)))
+        images = list(dict.fromkeys(image_paths + page_images))[:4]
         chunks.append({
             "text": record["text"],
             "source_text": record["source_text"],
             "page_number": page_number,
-            "images": list(dict.fromkeys(image_paths + page_images))[:4],
+            "images": images,
+            "image_captions": {
+                path: image_captions[path]
+                for path in images
+                if path in image_captions
+            },
         })
     return chunks
 

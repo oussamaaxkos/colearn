@@ -11,7 +11,15 @@ type AnswerSourcesProps = {
   onNavigatePage: (courseId: number, pageNumber: number) => void;
 };
 
-function SourceImage({ courseId, imagePath }: { courseId: number; imagePath: string }) {
+function SourceImage({
+  courseId,
+  imagePath,
+  caption,
+}: {
+  courseId: number;
+  imagePath: string;
+  caption?: string;
+}) {
   const [result, setResult] = useState<{
     key: string;
     imageUrl: string | null;
@@ -50,14 +58,21 @@ function SourceImage({ courseId, imagePath }: { courseId: number; imagePath: str
   if (!result.imageUrl) return null;
 
   return (
-    <Image
-      src={result.imageUrl}
-      alt={imagePath.split("/").pop() || "PDF source image"}
-      width={900}
-      height={700}
-      unoptimized
-      className="max-h-80 w-auto max-w-full rounded border object-contain"
-    />
+    <figure>
+      <Image
+        src={result.imageUrl}
+        alt={caption || imagePath.split("/").pop() || "PDF source image"}
+        width={900}
+        height={700}
+        unoptimized
+        className="max-h-80 w-auto max-w-full rounded border object-contain"
+      />
+      {caption && (
+        <figcaption className="mt-1 max-w-prose text-xs italic opacity-75">
+          {caption}
+        </figcaption>
+      )}
+    </figure>
   );
 }
 
@@ -116,6 +131,7 @@ export default function AnswerSources({
                   key={imagePath}
                   courseId={courseId}
                   imagePath={imagePath}
+                  caption={source.image_captions?.[imagePath]}
                 />
               ))}
             </div>

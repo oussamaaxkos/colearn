@@ -382,6 +382,7 @@ def test_short_student_follow_up_reuses_recent_course_context(main_module, monke
             "source_text": "print extract",
             "page_number": 2,
             "images": ["images/print-example.png"],
+            "image_captions": {"images/print-example.png": "Print example."},
         }],
     )
     monkeypatch.setattr(
@@ -435,6 +436,7 @@ def test_short_student_follow_up_reuses_recent_course_context(main_module, monke
             "page_number": 2,
             "text": "print extract",
             "images": ["images/print-example.png"],
+            "image_captions": {"images/print-example.png": "Print example."},
         }],
     }
     inserted_message = next(

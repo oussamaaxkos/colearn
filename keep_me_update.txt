@@ -1130,3 +1130,9 @@ COMMIT;
 [backend/pdf_storage.py]: Resolve MinerU image basenames against the archive's images/ folder when the direct MinIO key is absent.
 
 [backend/tests/test_pdf_storage.py]: Cover serving an image whose metadata path omits the MinIO images/ prefix.
+
+[backend/rag.py] and [backend/main.py]: Extract MinerU image captions from preserved block metadata and include captions with retrieved image sources.
+
+[frontend/src/lib/api.ts] and [frontend/src/app/student/AnswerSources.tsx]: Display retrieved image captions beneath their associated images.
+
+[backend/tests/test_rag.py] and [backend/tests/test_courses.py]: Cover image-caption extraction and answer-source propagation.
