@@ -1,11 +1,22 @@
 import os
+import socket
+from urllib.parse import urlparse
 
 import psycopg
 from psycopg.rows import dict_row
 
 
 def connect():
-    return psycopg.connect(os.environ["DATABASE_URL"], row_factory=dict_row)
+    """Connect to Postgres, preferring IPv4 so IPv6-disabled containers can reach Neon."""
+    dsn = os.environ["DATABASE_URL"]
+    host = urlparse(dsn).hostname
+    if host:
+        try:
+            ipv4 = socket.getaddrinfo(host, None, socket.AF_INET)[0][4][0]
+            return psycopg.connect(dsn, hostaddr=ipv4, row_factory=dict_row)
+        except OSError:
+            pass
+    return psycopg.connect(dsn, row_factory=dict_row)
 
 
 def init_db():
