@@ -1,5 +1,6 @@
 import os
 import socket
+import time
 from urllib.parse import urlparse
 
 import psycopg
@@ -7,15 +8,28 @@ from psycopg.rows import dict_row
 
 
 def connect():
-    """Connect to Postgres, preferring IPv4 so IPv6-disabled containers can reach Neon."""
+    """Connect to Postgres, preferring IPv4 and retrying across resolved IPs on transient errors."""
     dsn = os.environ["DATABASE_URL"]
     host = urlparse(dsn).hostname
     if host:
         try:
-            ipv4 = socket.getaddrinfo(host, None, socket.AF_INET)[0][4][0]
-            return psycopg.connect(dsn, hostaddr=ipv4, row_factory=dict_row)
+            infos = socket.getaddrinfo(host, None, socket.AF_INET, socket.SOCK_STREAM)
+            ipv4_addrs = list(dict.fromkeys(info[4][0] for info in infos))
         except OSError:
-            pass
+            ipv4_addrs = []
+
+        if ipv4_addrs:
+            last_err = None
+            for attempt in range(2):
+                for ipv4 in ipv4_addrs:
+                    try:
+                        return psycopg.connect(dsn, hostaddr=ipv4, row_factory=dict_row)
+                    except psycopg.OperationalError as exc:
+                        last_err = exc
+                if attempt == 0:
+                    time.sleep(0.15)
+            raise last_err
+
     return psycopg.connect(dsn, row_factory=dict_row)
 
 
