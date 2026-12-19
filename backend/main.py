@@ -21,7 +21,7 @@ from agent import (
     rerank_course_candidates,
 )
 from auth import router as auth_router, current_user, teacher_only
-from db import connect, init_db, log_event
+from db import connect, init_db, log_event, run_with_retry
 from build_tree import build_tree, validate_tree
 from mineru import MineruError, parse_pdf
 from organizations import (
@@ -710,8 +710,9 @@ def my_messages(course_id: int, user=Depends(current_user)):
 @app.get("/student/conversations")
 def list_student_conversations(user=Depends(current_user)):
     require_student(user)
-    with connect() as conn:
-        return conn.execute(
+    student_id = int(user["sub"])
+    return run_with_retry(
+        lambda conn: conn.execute(
             "SELECT conversation.id, conversation.title, conversation.updated_at, "
             "COALESCE(latest.course_id, conversation.course_id) AS course_id, "
             "latest.course_title, latest.module_name, latest.major_name "
@@ -727,8 +728,9 @@ def list_student_conversations(user=Depends(current_user)):
             ") latest ON TRUE "
             "WHERE conversation.user_id = %s "
             "ORDER BY conversation.updated_at DESC, conversation.id DESC",
-            (int(user["sub"]),),
+            (student_id,),
         ).fetchall()
+    )
 
 
 @app.get("/student/conversations/{conversation_id}/messages")
@@ -738,7 +740,8 @@ def student_conversation_messages(
 ):
     require_student(user)
     student_id = int(user["sub"])
-    with connect() as conn:
+
+    def _fetch(conn):
         require_student_conversation(conn, conversation_id, student_id)
         return conn.execute(
             "SELECT m.id, m.conversation_id, m.course_id, m.question, "
@@ -754,6 +757,8 @@ def student_conversation_messages(
             "ORDER BY m.created_at, m.id",
             (WAITING, conversation_id, student_id),
         ).fetchall()
+
+    return run_with_retry(_fetch)
 
 
 @app.post("/courses/{course_id}/help")

@@ -11,6 +11,13 @@ def connect():
     """Connect to Postgres, preferring IPv4 and retrying across resolved IPs on transient errors."""
     dsn = os.environ["DATABASE_URL"]
     host = urlparse(dsn).hostname
+    connect_kwargs = {
+        "row_factory": dict_row,
+        "keepalives": 1,
+        "keepalives_idle": 30,
+        "keepalives_interval": 10,
+        "keepalives_count": 5,
+    }
     if host:
         try:
             infos = socket.getaddrinfo(host, None, socket.AF_INET, socket.SOCK_STREAM)
@@ -23,14 +30,26 @@ def connect():
             for attempt in range(2):
                 for ipv4 in ipv4_addrs:
                     try:
-                        return psycopg.connect(dsn, hostaddr=ipv4, row_factory=dict_row)
+                        return psycopg.connect(dsn, hostaddr=ipv4, **connect_kwargs)
                     except psycopg.OperationalError as exc:
                         last_err = exc
                 if attempt == 0:
                     time.sleep(0.15)
             raise last_err
 
-    return psycopg.connect(dsn, row_factory=dict_row)
+    return psycopg.connect(dsn, **connect_kwargs)
+
+
+def run_with_retry(fn, attempts=2):
+    """Run a read-only DB callback, retrying on transient OperationalError."""
+    for attempt in range(attempts):
+        try:
+            with connect() as conn:
+                return fn(conn)
+        except psycopg.OperationalError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(0.1)
 
 
 def init_db():
